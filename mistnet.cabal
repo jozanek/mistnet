@@ -1,0 +1,39 @@
+cabal-version:      3.0
+name:               mistnet
+version:            0.1.0.0
+synopsis:           Let an agent debug a Haskell program through hdb
+description:
+  mistnet drives hdb, the step-through debugger for GHC, over the Debug
+  Adapter Protocol (DAP). It has a CLI and an MCP server. Both call the same
+  core and print the same text.
+license:            BSD-3-Clause
+license-file:       LICENSE
+category:           Development, Debug
+build-type:         Simple
+extra-doc-files:    CHANGELOG.md
+tested-with:        GHC == 9.14.1
+
+common shared
+  default-language: GHC2021
+  ghc-options:      -Wall -Wcompat
+
+library
+  import:           shared
+  hs-source-dirs:   src
+  exposed-modules:  Mistnet.Dap.Framing
+  build-depends:    base ^>=4.22,
+                    aeson,
+                    bytestring
+
+test-suite unit
+  import:           shared
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test/unit
+  main-is:          Main.hs
+  other-modules:    FramingTests
+  build-depends:    base,
+                    mistnet,
+                    aeson,
+                    bytestring,
+                    tasty,
+                    tasty-hunit
