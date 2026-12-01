@@ -1,0 +1,10 @@
+# Settings for fourmolu 0.21. They keep the style of the code before
+# fourmolu: two spaces, leading commas, "--" comments for Haddock, and no
+# parentheses around a single constraint.
+indentation: 2
+comma-style: leading
+import-export-style: leading
+indent-wheres: true
+record-brace-space: true
+haddock-style: single-line
+single-constraint-parens: never

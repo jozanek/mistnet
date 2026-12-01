@@ -172,8 +172,8 @@ data Variable = Variable
   { variableName :: Text
   , variableType :: Maybe Text
   , variableValue :: Text
-  , -- | The value is not evaluated yet.
-    variableLazy :: Bool
+  , variableLazy :: Bool
+  -- ^ The value is not evaluated yet.
   }
   deriving (Eq, Show)
 
@@ -198,8 +198,8 @@ instance FromJSON EvaluateResult where
 data ExceptionInfo = ExceptionInfo
   { exceptionId :: Text
   , exceptionDescription :: Maybe Text
-  , -- | The call stack of the exception, as hdb prints it.
-    exceptionStackTrace :: Maybe Text
+  , exceptionStackTrace :: Maybe Text
+  -- ^ The call stack of the exception, as hdb prints it.
   }
   deriving (Eq, Show)
 

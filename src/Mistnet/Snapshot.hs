@@ -192,9 +192,9 @@ setUp client req = runExceptT $ do
   _ <- dap setUpEnd (awaitResponse client loadTime True launch)
   waitForInitialized
   _ <-
-    dap loadEnd $
-      request client loadTime "setExceptionBreakpoints" $
-        object ["filters" .= exceptionFilters (requestExceptionStops req)]
+    dap loadEnd
+      $ request client loadTime "setExceptionBreakpoints"
+      $ object ["filters" .= exceptionFilters (requestExceptionStops req)]
   statuses <- setBreakpoints client req
   _ <- dap setUpEnd (request client 30 "configurationDone" Null)
   pure statuses
@@ -226,9 +226,9 @@ setBreakpoints client req = do
         Map.toList (Map.fromListWith (flip (++)) [(breakpointFile spec, [(i, spec)]) | (i, spec) <- indexed])
   answers <- forM byFile $ \(file, entries) -> do
     body <-
-      dap setUpEnd $
-        request client 30 "setBreakpoints" $
-          setBreakpointsArguments (requestProjectRoot req) file (map snd entries)
+      dap setUpEnd
+        $ request client 30 "setBreakpoints"
+        $ setBreakpointsArguments (requestProjectRoot req) file (map snd entries)
     replies <-
       either
         (throwE . EndFailed . ("cannot read the reply to setBreakpoints: " <>) . T.pack)
@@ -306,8 +306,9 @@ inspectStop :: Client -> SnapshotRequest -> StoppedBody -> IO Stop
 inspectStop client req body = do
   let thread = stoppedThreadId body
   exception <- case thread of
-    Just t | stoppedReason body == "exception" ->
-      Just <$> query client "exceptionInfo" (object ["threadId" .= t]) fromBody
+    Just t
+      | stoppedReason body == "exception" ->
+          Just <$> query client "exceptionInfo" (object ["threadId" .= t]) fromBody
     _ -> pure Nothing
   frames <- case thread of
     Just t -> query client "stackTrace" (object ["threadId" .= t]) (fieldOf "stackFrames")
