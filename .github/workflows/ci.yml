@@ -8,6 +8,10 @@ on:
     branches: [main]
   pull_request:
 
+# CI only reads the repository: it builds and tests.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Build and test (${{ matrix.os }})
