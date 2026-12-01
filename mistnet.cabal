@@ -20,10 +20,12 @@ common shared
 library
   import:           shared
   hs-source-dirs:   src
-  exposed-modules:  Mistnet.Dap.Client
+  exposed-modules:  Mistnet.Cli
+                    Mistnet.Dap.Client
                     Mistnet.Dap.Framing
                     Mistnet.Dap.Message
                     Mistnet.Hdb
+                    Mistnet.Options
                     Mistnet.Render
                     Mistnet.Snapshot
   build-depends:    base ^>=4.22,
@@ -33,12 +35,21 @@ library
                     directory,
                     filepath,
                     network,
+                    optparse-applicative,
                     process,
                     stm,
                     temporary,
                     text,
                     transformers,
                     unix
+
+executable mistnet
+  import:           shared
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  ghc-options:      -threaded
+  build-depends:    base,
+                    mistnet
 
 test-suite unit
   import:           shared
@@ -47,14 +58,18 @@ test-suite unit
   main-is:          Main.hs
   other-modules:    FramingTests
                     MessageTests
+                    OptionsTests
                     RenderTests
   build-depends:    base,
                     mistnet,
                     aeson,
                     bytestring,
+                    directory,
+                    filepath,
                     tasty,
                     tasty-golden,
                     tasty-hunit,
+                    temporary,
                     text
 
 -- Needs hdb 0.15.0.0 on PATH, and the GHC 9.14.1 build that compiled hdb
@@ -64,16 +79,19 @@ test-suite integration
   type:             exitcode-stdio-1.0
   hs-source-dirs:   test/integration
   main-is:          Main.hs
-  other-modules:    ClientTests
+  other-modules:    CliTests
+                    ClientTests
                     FailureTests
                     SnapshotTests
   ghc-options:      -threaded
+  build-tool-depends: mistnet:mistnet
   build-depends:    base,
                     mistnet,
                     aeson,
                     bytestring,
                     directory,
                     filepath,
+                    process,
                     tasty,
                     tasty-golden,
                     tasty-hunit,
