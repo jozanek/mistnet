@@ -10,7 +10,8 @@ license:            0BSD
 license-file:       LICENSE
 category:           Development, Debug
 build-type:         Simple
-extra-doc-files:    CHANGELOG.md
+extra-doc-files:    README.md
+                    CHANGELOG.md
 tested-with:        GHC == 9.14.1
 
 common shared
