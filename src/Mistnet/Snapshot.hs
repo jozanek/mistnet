@@ -161,10 +161,21 @@ runSession client req = do
     Right statuses -> do
       (stops, end) <- collectStops client req
       pure (statuses, stops, end)
-  disconnect client
+  -- After a timeout the program still runs, and hdb cannot answer a
+  -- disconnect request then. So skip it: stopping hdb ends the session.
+  case end of
+    EndTimeout _ -> pure ()
+    _ -> disconnect client
   output <- outputSoFar client
   let programOutput = T.concat [outputLineText line | line <- output, isProgramOutput line]
-      hdbOutput = T.concat [outputLineText line | line <- output, not (isProgramOutput line)]
+      -- Leave out the long list of GHC flags that hdb prints first.
+      hdbOutput =
+        T.concat
+          [ outputLineText line
+          | line <- output
+          , not (isProgramOutput line)
+          , not ("libdir:" `T.isPrefixOf` outputLineText line)
+          ]
       end' = case end of
         EndLoadFailed _ -> EndLoadFailed hdbOutput
         _ -> end
@@ -347,7 +358,7 @@ query client command arguments decode = do
 disconnect :: Client -> IO ()
 disconnect client = do
   sent <- sendRequest client "disconnect" (object ["restart" .= False, "terminateDebuggee" .= True])
-  either (const (pure ())) (void . awaitResponse client 5 False) sent
+  either (const (pure ())) (void . awaitResponse client 2 False) sent
 
 initializeArguments :: Value
 initializeArguments =
@@ -369,7 +380,8 @@ launchArguments req =
     , "entryFile" .= (requestProjectRoot req </> requestEntryFile req)
     , "entryPoint" .= ("main" :: Text)
     , "entryArgs" .= requestArgs req
-    , "extraGhcArgs" .= ([] :: [Text])
+    , -- Compiler errors without color codes.
+      "extraGhcArgs" .= (["-fdiagnostics-color=never"] :: [Text])
     ]
 
 exceptionFilters :: ExceptionStops -> [Text]

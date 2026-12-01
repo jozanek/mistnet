@@ -75,13 +75,14 @@ hdbRunning :: HdbProcess -> IO Bool
 hdbRunning p = isNothing <$> getProcessExitCode (hdbHandle p)
 
 -- | Stop hdb. @hdb server@ keeps running after the client disconnects, so
--- send SIGTERM. If hdb still runs after 5 seconds, send SIGKILL.
+-- send SIGTERM. While the program runs, hdb does not react to SIGTERM. So if
+-- hdb still runs after 2 seconds, send SIGKILL.
 stopHdb :: HdbProcess -> IO ()
 stopHdb p = do
   running <- hdbRunning p
   when running $ do
     terminateProcess (hdbHandle p)
-    exited <- waitForExit (50 :: Int)
+    exited <- waitForExit (20 :: Int)
     unless exited $ do
       getPid (hdbHandle p) >>= mapM_ (signalProcess sigKILL)
       void (waitForProcess (hdbHandle p))

@@ -65,6 +65,7 @@ test-suite integration
   hs-source-dirs:   test/integration
   main-is:          Main.hs
   other-modules:    ClientTests
+                    FailureTests
                     SnapshotTests
   ghc-options:      -threaded
   build-depends:    base,

@@ -36,6 +36,8 @@ snapshotTests =
           , requestMaxStops = 2
           }
     , golden "counter-to-the-end" "counter" id
+    , golden "counter-line-without-code" "counter" $ \r ->
+        r {requestBreakpoints = [breakpointAt "app/Main.hs" 2]}
     , golden "thunk-throws" "thunk" $ \r ->
         r {requestBreakpoints = [breakpointAt "app/Main.hs" 7], requestExpressions = ["x", "1 + 1"]}
     , golden "crash-uncaught-stop" "crash" $ \r -> r {requestExceptionStops = UncaughtExceptions}

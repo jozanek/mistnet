@@ -1,0 +1,11 @@
+Breakpoints:
+  app/Main.hs:2  not verified: hdb cannot stop at this line
+
+Program output:
+  start
+  apple: 6
+  bread: 10
+  cheese: 14
+  total: 15
+
+End: the program finished.

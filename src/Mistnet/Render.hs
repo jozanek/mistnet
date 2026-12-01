@@ -10,6 +10,7 @@ module Mistnet.Render
   , renderBreakpointSpec
   ) where
 
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Mistnet.Snapshot
@@ -52,7 +53,7 @@ statusLine' status = "  " <> renderBreakpointSpec (statusSpec status) <> "  " <>
       , line /= breakpointLine (statusSpec status) =
           "verified, hdb moved it to line " <> tshow line
       | statusVerified status = "verified"
-      | otherwise = "not verified" <> maybe "" (": " <>) (statusMessage status)
+      | otherwise = "not verified: " <> fromMaybe "hdb cannot stop at this line" (statusMessage status)
 
 renderStop :: Int -> Stop -> [Text]
 renderStop n stop =
