@@ -1,0 +1,75 @@
+# Build mistnet, run its unit tests and its integration tests with a real
+# hdb, and run hlint. GHC must be 9.14.1: hdb 0.15.0.0 does not build with
+# GHC 9.14.2 (hdb issue #400).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up GHC 9.14.1 and cabal
+        id: setup
+        uses: haskell-actions/setup@v2
+        with:
+          ghc-version: '9.14.1'
+          cabal-version: 'latest'
+
+      - name: Cache the cabal store
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.setup.outputs.cabal-store }}
+          key: ${{ runner.os }}-ghc-9.14.1-${{ hashFiles('cabal.project', 'mistnet.cabal') }}
+          restore-keys: ${{ runner.os }}-ghc-9.14.1-
+
+      # The flags come from the hdb home page, and the index state from
+      # cabal.project. hdb is not part of this project, so --ignore-project.
+      - name: Install hdb 0.15.0.0
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          cabal install haskell-debugger-0.15.0.0 \
+            --ignore-project \
+            --index-state=2026-11-29T22:28:28Z \
+            --allow-newer=base,time,containers,ghc,ghc-bignum,template-haskell \
+            --enable-executable-dynamic \
+            --installdir="$HOME/.local/bin" \
+            --overwrite-policy=always
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: cabal build all
+
+      - name: Unit tests
+        run: cabal test unit --test-show-details=direct
+
+      # Needs hdb on PATH, and the GHC that compiled hdb first on PATH. The
+      # setup step and the hdb step above do both.
+      - name: Integration tests
+        run: cabal test integration --test-show-details=direct
+
+  hlint:
+    name: hlint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: haskell-actions/hlint-setup@v2
+        with:
+          version: '3.10'
+
+      # The programs in test/integration/programs are test data: no hlint.
+      - uses: haskell-actions/hlint-run@v2
+        with:
+          path: '["src/", "app/", "test/unit/", "test/integration/Main.hs", "test/integration/ClientTests.hs", "test/integration/SnapshotTests.hs", "test/integration/FailureTests.hs", "test/integration/CliTests.hs", "test/integration/McpTests.hs"]'
+          fail-on: suggestion

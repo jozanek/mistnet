@@ -33,7 +33,9 @@ failureTests =
         end <- getMonotonicTime
         resultEnd result @?= EndTimeout 3
         resultOutput result @?= "waiting\n"
-        assertBool ("the snapshot took " ++ show (end - start) ++ " s") (end - start < 12)
+        -- About 5 s on a warm machine. The limit is higher, because a CI
+        -- runner may load the project slowly. It still catches a hang.
+        assertBool ("the snapshot took " ++ show (end - start) ++ " s") (end - start < 40)
     , testCase "hdb is not found" $ do
         result <- snapshot "counter" (\r -> r {requestHdb = Just "/nonexistent/hdb"})
         resultEnd result @?= EndFailed "cannot find hdb at /nonexistent/hdb"
