@@ -6,7 +6,7 @@ description:
   mistnet drives hdb, the step-through debugger for GHC, over the Debug
   Adapter Protocol (DAP). It has a CLI and an MCP server. Both call the same
   core and print the same text.
-license:            BSD-3-Clause
+license:            0BSD
 license-file:       LICENSE
 category:           Development, Debug
 build-type:         Simple
