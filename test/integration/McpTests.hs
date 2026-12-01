@@ -1,0 +1,120 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Talk to @mistnet mcp@ over stdio, as an MCP client does. cabal puts
+-- the executable on PATH for this test suite (build-tool-depends).
+module McpTests (mcpTests) where
+
+import Control.Exception (bracket)
+import Control.Monad (void)
+import Data.Aeson (Object, Value, decodeStrict, encode, object, withObject, (.:), (.=))
+import Data.Aeson.Types (Parser, parseMaybe)
+import Data.ByteString.Char8 qualified as BC
+import Data.ByteString.Lazy qualified as BL
+import Data.Text (Text)
+import Data.Text qualified as T
+import System.Directory (makeAbsolute)
+import System.IO (Handle, IOMode (WriteMode), hFlush, openFile)
+import System.Process
+import System.Timeout (timeout)
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
+
+mcpTests :: TestTree
+mcpTests =
+  testGroup
+    "MCP"
+    [ testCase "the server lists one tool: snapshot" $
+        withServer $ \server -> do
+          reply <- call server 2 "tools/list" (object [])
+          names <- expectJust "tool names" (parseMaybe toolNames reply)
+          names @?= ["snapshot"]
+    , testCase "the snapshot tool returns the same text as the core" $ do
+        root <- makeAbsolute "test/integration/programs/counter"
+        withServer $ \server -> do
+          reply <-
+            call server 2 "tools/call" $
+              object
+                [ "name" .= ("snapshot" :: Text)
+                , "arguments"
+                    .= object
+                      [ "project" .= root
+                      , "breakpoints" .= (["app/Main.hs:17"] :: [Text])
+                      , "expressions" .= (["itemName item", "doubled"] :: [Text])
+                      ]
+                ]
+          text <- expectJust ("the text in " ++ show reply) (parseMaybe contentText reply)
+          expected <- readFile "test/integration/golden/counter-breakpoint.txt"
+          T.unpack text @?= expected
+    , testCase "wrong input gives the same message as the CLI" $ do
+        root <- makeAbsolute "test/integration/programs/counter"
+        withServer $ \server -> do
+          reply <-
+            call server 2 "tools/call" $
+              object
+                [ "name" .= ("snapshot" :: Text)
+                , "arguments" .= object ["project" .= root, "breakpoints" .= (["app/Main.hs"] :: [Text])]
+                ]
+          text <- expectJust ("the text in " ++ show reply) (parseMaybe contentText reply)
+          assertBool (T.unpack text) ("mistnet: cannot read the breakpoint" `T.isPrefixOf` text)
+    ]
+
+data Server = Server Handle Handle
+
+-- | Start the server, and do the MCP handshake.
+withServer :: (Server -> IO a) -> IO a
+withServer action = do
+  devNull <- openFile "/dev/null" WriteMode
+  bracket
+    (createProcess (proc "mistnet" ["mcp"]) {std_in = CreatePipe, std_out = CreatePipe, std_err = UseHandle devNull})
+    (\(_, _, _, process) -> terminateProcess process >> void (waitForProcess process))
+    $ \case
+      (Just input, Just output, _, _) -> do
+        let server = Server input output
+        _ <-
+          call server 1 "initialize" $
+            object
+              [ "protocolVersion" .= ("2025-06-18" :: Text)
+              , "capabilities" .= object []
+              , "clientInfo" .= object ["name" .= ("mistnet-test" :: Text), "version" .= ("0" :: Text)]
+              ]
+        send server (object ["jsonrpc" .= ("2.0" :: Text), "method" .= ("notifications/initialized" :: Text)])
+        action server
+      _ -> assertFailure "cannot start mistnet mcp"
+
+-- | Send a request, and wait for the reply with the same id.
+call :: Server -> Int -> Text -> Value -> IO Value
+call server requestId method params = do
+  send server (object ["jsonrpc" .= ("2.0" :: Text), "id" .= requestId, "method" .= method, "params" .= params])
+  receive
+  where
+    Server _ output = server
+    receive = do
+      line <- timeout 120000000 (BC.hGetLine output)
+      case line of
+        Nothing -> assertFailure ("no reply to " ++ T.unpack method ++ " within 120 s")
+        Just bytes -> case decodeStrict bytes of
+          Just reply | parseMaybe (withObject "reply" (.: "id")) reply == Just requestId -> pure reply
+          _ -> receive
+
+send :: Server -> Value -> IO ()
+send (Server input _) message = do
+  BL.hPut input (encode message <> "\n")
+  hFlush input
+
+toolNames :: Value -> Parser [Text]
+toolNames = withObject "reply" $ \o -> do
+  result <- o .: "result"
+  tools <- result .: "tools"
+  traverse (.: "name") (tools :: [Object])
+
+contentText :: Value -> Parser Text
+contentText = withObject "reply" $ \o -> do
+  result <- o .: "result"
+  content <- result .: "content"
+  case content :: [Object] of
+    first : _ -> first .: "text"
+    [] -> fail "no content"
+
+expectJust :: String -> Maybe a -> IO a
+expectJust what = maybe (assertFailure ("cannot read " ++ what)) pure

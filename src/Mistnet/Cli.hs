@@ -8,6 +8,7 @@ module Mistnet.Cli
   ) where
 
 import Data.Text.IO qualified as TIO
+import Mistnet.Mcp (runMcpServer)
 import Mistnet.Options
 import Mistnet.Render (renderSnapshot)
 import Mistnet.Snapshot
@@ -15,8 +16,9 @@ import Options.Applicative
 import System.Exit (ExitCode (..), exitWith)
 import System.IO (hSetEncoding, stderr, stdout, utf8)
 
-newtype Command
+data Command
   = SnapshotCommand Options
+  | McpCommand
   deriving (Eq, Show)
 
 -- | Exit codes: 0 when the snapshot ran, 1 when mistnet could not run the
@@ -29,6 +31,7 @@ main = do
   parsed <- execParser commandInfo
   case parsed of
     SnapshotCommand options -> runSnapshotCommand options
+    McpCommand -> runMcpServer
 
 runSnapshotCommand :: Options -> IO ()
 runSnapshotCommand options = do
@@ -65,6 +68,15 @@ commandInfo =
                   \the local variables and the values of expressions, and end the session."
               )
           )
+          <> command
+            "mcp"
+            ( info
+                (pure McpCommand)
+                ( progDesc
+                    "Run the MCP server on stdio. It has one tool, snapshot, with the options of the \
+                    \snapshot command. It uses hdb from PATH."
+                )
+            )
 
 snapshotOptions :: Parser Options
 snapshotOptions =
