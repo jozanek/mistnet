@@ -88,10 +88,10 @@ test-suite integration
                     ClientTests
                     FailureTests
                     McpTests
+                    MistnetProcess
                     SignalTests
                     SnapshotTests
   ghc-options:      -threaded
-  build-tool-depends: mistnet:mistnet
   build-depends:    base,
                     mistnet,
                     aeson,

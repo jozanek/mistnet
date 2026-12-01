@@ -1,8 +1,8 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Talk to @mistnet mcp@ over stdio, as an MCP client does. cabal puts
--- the executable on PATH for this test suite (build-tool-depends).
+-- | Talk to @mistnet mcp@ over stdio, as an MCP client does. mistnet runs
+-- as a child process (see "MistnetProcess").
 module McpTests
   ( mcpTests
   , Server (..)
@@ -18,6 +18,7 @@ import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.Text (Text)
 import Data.Text qualified as T
+import MistnetProcess (mistnetProcess)
 import System.Directory (makeAbsolute)
 import System.IO (Handle, IOMode (WriteMode), hFlush, openFile)
 import System.Process
@@ -70,8 +71,9 @@ data Server = Server Handle Handle
 withServer :: (Server -> IO a) -> IO a
 withServer action = do
   devNull <- openFile "/dev/null" WriteMode
+  mcpProcess <- mistnetProcess ["mcp"]
   bracket
-    (createProcess (proc "mistnet" ["mcp"]) {std_in = CreatePipe, std_out = CreatePipe, std_err = UseHandle devNull})
+    (createProcess mcpProcess {std_in = CreatePipe, std_out = CreatePipe, std_err = UseHandle devNull})
     (\(_, _, _, process) -> terminateProcess process >> void (waitForProcess process))
     $ \case
       (Just input, Just output, _, _) -> do

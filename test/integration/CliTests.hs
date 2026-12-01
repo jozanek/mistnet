@@ -1,13 +1,13 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Run the mistnet executable. cabal puts it on PATH for this test suite
--- (build-tool-depends).
+-- | Run the CLI of mistnet as a child process (see "MistnetProcess").
 module CliTests (cliTests) where
 
 import Data.List (isInfixOf)
+import MistnetProcess (mistnetProcess)
 import System.Directory (makeAbsolute)
 import System.Exit (ExitCode (..))
-import System.Process (readProcessWithExitCode)
+import System.Process (readCreateProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase, (@?=))
 
@@ -40,4 +40,6 @@ cliTests =
     ]
 
 mistnet :: [String] -> IO (ExitCode, String, String)
-mistnet arguments = readProcessWithExitCode "mistnet" arguments ""
+mistnet arguments = do
+  process <- mistnetProcess arguments
+  readCreateProcessWithExitCode process ""

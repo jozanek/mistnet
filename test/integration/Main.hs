@@ -4,10 +4,14 @@ import CliTests (cliTests)
 import ClientTests (clientTests)
 import FailureTests (failureTests)
 import McpTests (mcpTests)
+import MistnetProcess (runAsMistnetOr)
 import SignalTests (signalTests)
 import SnapshotTests (snapshotTests)
 import Test.Tasty (defaultMain, testGroup)
 
+-- | Run the tests. With a special first argument, run mistnet instead (see
+-- "MistnetProcess").
 main :: IO ()
 main =
-  defaultMain (testGroup "integration" [clientTests, snapshotTests, failureTests, cliTests, mcpTests, signalTests])
+  runAsMistnetOr $
+    defaultMain (testGroup "integration" [clientTests, snapshotTests, failureTests, cliTests, mcpTests, signalTests])

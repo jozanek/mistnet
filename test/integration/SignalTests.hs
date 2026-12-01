@@ -15,6 +15,7 @@ import Data.Aeson (object, (.=))
 import Data.ByteString qualified as BS
 import Data.Text (Text)
 import McpTests (Server (..), handshake, send)
+import MistnetProcess (mistnetProcess)
 import System.Directory (doesFileExist, makeAbsolute)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -78,9 +79,10 @@ mcpToolCall signal expected = do
 withAgent :: [String] -> (ProcessHandle -> (Handle, Handle) -> IO a) -> IO a
 withAgent arguments action = do
   devNull <- openFile "/dev/null" WriteMode
+  agentProcess <- mistnetProcess arguments
   bracket
     ( createProcess
-        (proc "mistnet" arguments) {std_in = CreatePipe, std_out = CreatePipe, std_err = UseHandle devNull}
+        agentProcess {std_in = CreatePipe, std_out = CreatePipe, std_err = UseHandle devNull}
     )
     (\(_, _, _, agent) -> killAll agent)
     $ \case

@@ -111,6 +111,12 @@ CONDITION]`.
 - **Test programs.** The integration tests run real hdb on the small
   programs in `test/integration/programs/`. Their line numbers matter,
   because the golden files contain them.
+- **No build-tool-depends.** The integration tests do not run the mistnet
+  executable. With `build-tool-depends: mistnet:mistnet`, hdb cannot load
+  this project: hie-bios loads all components in one multi-component
+  REPL, and then cabal cannot build the executable. So the test executable
+  runs `Mistnet.Cli.main` itself when its first argument is a marker
+  (`MistnetProcess`). The mistnet executable only calls `Mistnet.Cli.main`.
 
 ## The text
 
