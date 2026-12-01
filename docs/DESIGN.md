@@ -117,6 +117,11 @@ CONDITION]`.
   REPL, and then cabal cannot build the executable. So the test executable
   runs `Mistnet.Cli.main` itself when its first argument is a marker
   (`MistnetProcess`). The mistnet executable only calls `Mistnet.Cli.main`.
+- **Whole values need `show`.** For a value with a constructor, `evaluate`
+  returns only the outer constructor: `Just 2` shows as `Just`. mistnet
+  does not expand the value (see "No expansion of lazy variables"). The
+  skill file and the MCP tool description tell the agent to evaluate
+  `show EXPR`.
 
 ## The text
 

@@ -38,6 +38,9 @@ Run it in the project folder, the folder with the `.cabal` file:
 - `_` is a value that the program has not evaluated yet. Ask for it with
   `--eval` to see it. An evaluation forces lazy values. If it throws an
   exception, the result shows the exception.
+- A value with a constructor shows only its outer constructor: `Just 2`
+  shows as `Just`. To see the whole value, evaluate `show EXPR`, for
+  example `--eval "show total"`. The type needs a `Show` instance.
 - The result also shows the program output so far, and how the session ended,
   for example with a compile error, or with no stop within the timeout.
 
