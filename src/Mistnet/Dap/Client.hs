@@ -1,0 +1,280 @@
+{-# LANGUAGE MultiWayIf #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | A small DAP client that talks to hdb over TCP.
+--
+-- Every wait has a timeout. When the connection to hdb closes, every wait
+-- ends at once with 'Closed'.
+module Mistnet.Dap.Client
+  ( Client
+  , ClientError (..)
+  , OutputLine (..)
+  , Pending
+  , Seconds
+  , connectClient
+  , closeClient
+  , request
+  , sendRequest
+  , awaitResponse
+  , nextEvent
+  , outputSoFar
+  , describeClientError
+  ) where
+
+import Control.Concurrent
+  ( MVar
+  , ThreadId
+  , forkIO
+  , killThread
+  , newEmptyMVar
+  , newMVar
+  , putMVar
+  , threadDelay
+  , tryReadMVar
+  , withMVar
+  )
+import Control.Concurrent.STM
+import Control.Exception (IOException, SomeException, catch, onException, try)
+import Control.Monad (forM_, when)
+import Data.Aeson (Value, eitherDecodeStrict, encode, object, (.=))
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Lazy qualified as BL
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import Data.Text qualified as T
+import GHC.Clock (getMonotonicTime)
+import Mistnet.Dap.Framing (encodeFrame, splitFrame)
+import Mistnet.Dap.Message
+import Network.Socket qualified as N
+import Network.Socket.ByteString (recv, sendAll)
+import System.IO (Handle, IOMode (WriteMode), hClose, hFlush, openFile)
+import System.Timeout (timeout)
+
+type Seconds = Int
+
+-- | One piece of text from an @output@ event.
+data OutputLine = OutputLine
+  { outputLineCategory :: Maybe Text
+  , outputLineText :: Text
+  }
+  deriving (Eq, Show)
+
+data Client = Client
+  { clientSocket :: N.Socket
+  , clientNextSeq :: TVar Int
+  , clientPending :: TVar (Map Int (TMVar Response))
+  , clientEvents :: TQueue Event
+  , clientOutput :: TVar [OutputLine]
+  -- ^ Newest first.
+  , clientClosed :: TVar (Maybe Text)
+  -- ^ Why the connection closed, if it did.
+  , clientEnded :: TVar Bool
+  -- ^ hdb sent a @terminated@ event.
+  , clientSendLock :: MVar ()
+  , clientTrace :: Maybe (MVar Handle, Double)
+  , clientReader :: MVar ThreadId
+  }
+
+-- | A request that waits for its reply.
+data Pending = Pending Text (TMVar Response)
+
+data ClientError
+  = -- | No reply or event in time. The text says what mistnet waited for.
+    TimedOut Text
+  | -- | The connection to hdb closed. The text gives the reason.
+    Closed Text
+  | -- | The debug session ended before hdb sent the reply.
+    Ended
+  | -- | hdb answered with an error: the command and hdb's message.
+    Failed Text Text
+  deriving (Eq, Show)
+
+describeClientError :: ClientError -> Text
+describeClientError (TimedOut what) = what
+describeClientError (Closed why) = why
+describeClientError Ended = "the debug session ended"
+describeClientError (Failed command message) = "hdb could not do " <> command <> ": " <> message
+
+-- | Connect to hdb on 127.0.0.1, and write every DAP message to the trace
+-- file, if one is given.
+--
+-- hdb prints its "Running DAP server" line before it opens the port. So
+-- retry until the timeout ends. Stop early when hdb exits.
+connectClient :: Maybe FilePath -> N.PortNumber -> Seconds -> IO Bool -> IO (Either Text Client)
+connectClient traceFile port seconds hdbStillRunning = do
+  deadline <- (+ fromIntegral seconds) <$> getMonotonicTime
+  connected <- connectLoop deadline
+  case connected of
+    Left err -> pure (Left err)
+    Right sock -> Right <$> newClient traceFile sock
+  where
+    connectLoop deadline = do
+      attempt <- try (openConnection port)
+      case attempt of
+        Right sock -> pure (Right sock)
+        Left (_ :: IOException) -> do
+          running <- hdbStillRunning
+          now <- getMonotonicTime
+          if
+            | not running -> pure (Left "hdb exited before it accepted a connection")
+            | now > deadline ->
+                pure (Left ("hdb did not accept a connection within " <> tshow seconds <> " s"))
+            | otherwise -> threadDelay 100000 >> connectLoop deadline
+
+openConnection :: N.PortNumber -> IO N.Socket
+openConnection port = do
+  sock <- N.socket N.AF_INET N.Stream N.defaultProtocol
+  N.connect sock (N.SockAddrInet port (N.tupleToHostAddress (127, 0, 0, 1)))
+    `onException` N.close sock
+  pure sock
+
+newClient :: Maybe FilePath -> N.Socket -> IO Client
+newClient traceFile sock = do
+  traceTarget <- case traceFile of
+    Nothing -> pure Nothing
+    Just path -> do
+      handle <- openFile path WriteMode
+      lock <- newMVar handle
+      start <- getMonotonicTime
+      pure (Just (lock, start))
+  client <-
+    Client sock
+      <$> newTVarIO 1
+      <*> newTVarIO Map.empty
+      <*> newTQueueIO
+      <*> newTVarIO []
+      <*> newTVarIO Nothing
+      <*> newTVarIO False
+      <*> newMVar ()
+      <*> pure traceTarget
+      <*> newEmptyMVar
+  reader <- forkIO (readLoop client)
+  putMVar (clientReader client) reader
+  pure client
+
+-- | Stop the reader thread, close the connection and the trace file.
+closeClient :: Client -> IO ()
+closeClient c = do
+  tryReadMVar (clientReader c) >>= mapM_ killThread
+  N.close (clientSocket c) `catch` \(_ :: IOException) -> pure ()
+  forM_ (clientTrace c) $ \(lock, _) -> withMVar lock hClose
+
+-- | Send a request, and wait for its reply. A failed reply is an error.
+-- The wait ends early when the debug session ends.
+request :: Client -> Seconds -> Text -> Value -> IO (Either ClientError Value)
+request c seconds command arguments =
+  sendRequest c command arguments >>= either (pure . Left) (awaitResponse c seconds True)
+
+-- | Send a request. Use 'awaitResponse' to wait for its reply.
+sendRequest :: Client -> Text -> Value -> IO (Either ClientError Pending)
+sendRequest c command arguments = do
+  seqNo <- nextSeq c
+  var <- newEmptyTMVarIO
+  atomically (modifyTVar' (clientPending c) (Map.insert seqNo var))
+  sent <- try (sendMessage c (requestMessage seqNo command arguments))
+  case sent of
+    Right () -> pure (Right (Pending command var))
+    Left (e :: IOException) -> do
+      atomically (modifyTVar' (clientPending c) (Map.delete seqNo))
+      pure (Left (Closed ("sending to hdb failed: " <> tshow e)))
+
+-- | Wait for the reply to a request. If the 'Bool' is 'True', the wait also
+-- ends when the debug session ends.
+awaitResponse :: Client -> Seconds -> Bool -> Pending -> IO (Either ClientError Value)
+awaitResponse c seconds stopWhenEnded (Pending command var) = do
+  result <-
+    timeout (seconds * 1000000) . atomically $
+      (Right <$> takeTMVar var)
+        `orElse` closedError c
+        `orElse` (if stopWhenEnded then readTVar (clientEnded c) >>= check >> pure (Left Ended) else retry)
+  pure $ case result of
+    Nothing ->
+      Left (TimedOut ("hdb did not answer the " <> command <> " request within " <> tshow seconds <> " s"))
+    Just (Left err) -> Left err
+    Just (Right response)
+      | responseSuccess response -> Right (responseBody response)
+      | otherwise -> Left (Failed command (fromMaybe "no message" (responseMessage response)))
+
+-- | Wait for the next event. Output events do not count: see 'outputSoFar'.
+nextEvent :: Client -> Seconds -> IO (Either ClientError Event)
+nextEvent c seconds = do
+  result <-
+    timeout (seconds * 1000000) . atomically $
+      (Right <$> readTQueue (clientEvents c)) `orElse` closedError c
+  pure (fromMaybe (Left (TimedOut ("hdb sent no event within " <> tshow seconds <> " s"))) result)
+
+-- | All output events so far, oldest first.
+outputSoFar :: Client -> IO [OutputLine]
+outputSoFar c = reverse <$> readTVarIO (clientOutput c)
+
+closedError :: Client -> STM (Either ClientError a)
+closedError c = readTVar (clientClosed c) >>= maybe retry (pure . Left . Closed)
+
+readLoop :: Client -> IO ()
+readLoop c =
+  go BS.empty `catch` \(e :: SomeException) -> markClosed c ("reading from hdb failed: " <> tshow e)
+  where
+    go buffer =
+      case splitFrame buffer of
+        Left err -> markClosed c ("bad DAP header from hdb: " <> T.pack err)
+        Right (Just (body, rest)) -> do
+          ok <- handleMessage c body
+          when ok (go rest)
+        Right Nothing -> do
+          chunk <- recv (clientSocket c) 65536
+          if BS.null chunk
+            then markClosed c "hdb closed the connection"
+            else go (buffer <> chunk)
+
+-- | Handle one message from hdb. 'False' means that the connection cannot
+-- continue.
+handleMessage :: Client -> ByteString -> IO Bool
+handleMessage c body =
+  case eitherDecodeStrict body >>= \value -> (,) value <$> decodeIncoming value of
+    Left err -> do
+      markClosed c ("bad DAP message from hdb: " <> T.pack err)
+      pure False
+    Right (value, message) -> do
+      traceMessage c "<-" value
+      dispatch message
+      pure True
+  where
+    dispatch (IncomingResponse response) = atomically $ do
+      pending <- readTVar (clientPending c)
+      forM_ (Map.lookup (responseRequestSeq response) pending) $ \var -> do
+        putTMVar var response
+        writeTVar (clientPending c) (Map.delete (responseRequestSeq response) pending)
+    dispatch (IncomingEvent event)
+      | eventName event == "output" =
+          forM_ (fromBody (eventBody event)) $ \(OutputBody category text) ->
+            atomically (modifyTVar' (clientOutput c) (OutputLine category text :))
+      | otherwise = atomically $ do
+          when (eventName event == "terminated") (writeTVar (clientEnded c) True)
+          writeTQueue (clientEvents c) event
+    dispatch (IncomingRequest seqNo command) = do
+      replySeq <- nextSeq c
+      sendMessage c (errorResponseMessage replySeq seqNo command "mistnet does not support this request")
+
+sendMessage :: Client -> Value -> IO ()
+sendMessage c value = withMVar (clientSendLock c) $ \() -> do
+  traceMessage c "->" value
+  sendAll (clientSocket c) (encodeFrame value)
+
+nextSeq :: Client -> IO Int
+nextSeq c = atomically (stateTVar (clientNextSeq c) (\n -> (n, n + 1)))
+
+markClosed :: Client -> Text -> IO ()
+markClosed c why = atomically (modifyTVar' (clientClosed c) (Just . fromMaybe why))
+
+traceMessage :: Client -> Text -> Value -> IO ()
+traceMessage c direction value =
+  forM_ (clientTrace c) $ \(lock, start) -> withMVar lock $ \handle -> do
+    now <- getMonotonicTime
+    BL.hPut handle (encode (object ["t" .= (now - start), "dir" .= direction, "msg" .= value]) <> "\n")
+    hFlush handle
+
+tshow :: Show a => a -> Text
+tshow = T.pack . show

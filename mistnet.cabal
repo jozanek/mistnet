@@ -20,10 +20,20 @@ common shared
 library
   import:           shared
   hs-source-dirs:   src
-  exposed-modules:  Mistnet.Dap.Framing
+  exposed-modules:  Mistnet.Dap.Client
+                    Mistnet.Dap.Framing
+                    Mistnet.Dap.Message
+                    Mistnet.Hdb
   build-depends:    base ^>=4.22,
                     aeson,
-                    bytestring
+                    bytestring,
+                    containers,
+                    directory,
+                    network,
+                    process,
+                    stm,
+                    text,
+                    unix
 
 test-suite unit
   import:           shared
@@ -31,9 +41,29 @@ test-suite unit
   hs-source-dirs:   test/unit
   main-is:          Main.hs
   other-modules:    FramingTests
+                    MessageTests
   build-depends:    base,
                     mistnet,
                     aeson,
                     bytestring,
                     tasty,
                     tasty-hunit
+
+-- Needs hdb 0.15.0.0 on PATH, and the GHC 9.14.1 build that compiled hdb
+-- first on PATH.
+test-suite integration
+  import:           shared
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test/integration
+  main-is:          Main.hs
+  other-modules:    ClientTests
+  ghc-options:      -threaded
+  build-depends:    base,
+                    mistnet,
+                    aeson,
+                    directory,
+                    filepath,
+                    tasty,
+                    tasty-hunit,
+                    temporary,
+                    text
