@@ -1,0 +1,8 @@
+Program output:
+  start
+  apple: 6
+  bread: 10
+  cheese: 14
+  total: 15
+
+End: the program finished.

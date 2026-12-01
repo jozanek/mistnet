@@ -1,0 +1,30 @@
+Breakpoints:
+  app/Main.hs:17  verified
+
+Stop 1: breakpoint
+  Stack:
+    Main.report  app/Main.hs:17:3
+  Locals:
+    _result :: IO () = <fn> :: IO ()
+    item :: Item = _
+    doubled :: Int = _
+  Expressions:
+    itemName item :: String = "apple"
+
+Stop 2: breakpoint
+  Stack:
+    Main.report  app/Main.hs:17:3
+  Locals:
+    _result :: IO () = <fn> :: IO ()
+    item :: Item = _
+    doubled :: Int = _
+  Expressions:
+    itemName item :: String = "bread"
+
+Program output:
+  start
+  apple: 6
+
+End: mistnet ended the session after 2 stops. The program did not finish.
+
+Note: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it.

@@ -24,15 +24,20 @@ library
                     Mistnet.Dap.Framing
                     Mistnet.Dap.Message
                     Mistnet.Hdb
+                    Mistnet.Render
+                    Mistnet.Snapshot
   build-depends:    base ^>=4.22,
                     aeson,
                     bytestring,
                     containers,
                     directory,
+                    filepath,
                     network,
                     process,
                     stm,
+                    temporary,
                     text,
+                    transformers,
                     unix
 
 test-suite unit
@@ -42,12 +47,15 @@ test-suite unit
   main-is:          Main.hs
   other-modules:    FramingTests
                     MessageTests
+                    RenderTests
   build-depends:    base,
                     mistnet,
                     aeson,
                     bytestring,
                     tasty,
-                    tasty-hunit
+                    tasty-golden,
+                    tasty-hunit,
+                    text
 
 -- Needs hdb 0.15.0.0 on PATH, and the GHC 9.14.1 build that compiled hdb
 -- first on PATH.
@@ -57,13 +65,16 @@ test-suite integration
   hs-source-dirs:   test/integration
   main-is:          Main.hs
   other-modules:    ClientTests
+                    SnapshotTests
   ghc-options:      -threaded
   build-depends:    base,
                     mistnet,
                     aeson,
+                    bytestring,
                     directory,
                     filepath,
                     tasty,
+                    tasty-golden,
                     tasty-hunit,
                     temporary,
                     text

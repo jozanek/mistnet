@@ -132,9 +132,9 @@ instance FromJSON ExitedBody where
 
 -- | One breakpoint in the reply to @setBreakpoints@.
 data BreakpointResult = BreakpointResult
-  { breakpointVerified :: Bool
-  , breakpointLine :: Maybe Int
-  , breakpointMessage :: Maybe Text
+  { breakpointResultVerified :: Bool
+  , breakpointResultLine :: Maybe Int
+  , breakpointResultMessage :: Maybe Text
   }
   deriving (Eq, Show)
 

@@ -1,0 +1,21 @@
+Breakpoints:
+  app/Main.hs:17 if itemName item == "cheese"  verified
+
+Stop 1: breakpoint
+  Stack:
+    Main.report  app/Main.hs:17:3
+  Locals:
+    _result :: IO () = <fn> :: IO ()
+    item :: Item = Item
+    doubled :: Int = _
+  Expressions:
+    itemName item :: String = "cheese"
+
+Program output:
+  start
+  apple: 6
+  bread: 10
+
+End: mistnet ended the session after 1 stop. The program did not finish.
+
+Note: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it.

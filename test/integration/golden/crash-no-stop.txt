@@ -1,0 +1,12 @@
+Program output:
+  looking for the first even number
+  Uncaught exception of type SomeException was thrown!
+  Prelude.head: empty list
+
+  HasCallStack backtrace:
+    error, called at libraries/ghc-internal/src/GHC/Internal/List.hs:1969:3 in ghc-internal:GHC.Internal.List
+    errorEmptyList, called at libraries/ghc-internal/src/GHC/Internal/List.hs:96:11 in ghc-internal:GHC.Internal.List
+    badHead, called at libraries/ghc-internal/src/GHC/Internal/List.hs:90:28 in ghc-internal:GHC.Internal.List
+    head, called at app/Main.hs:9:16 in crash-0.1.0.0-inplace-crash:Main
+
+End: the program finished.

@@ -1,0 +1,36 @@
+Breakpoints:
+  app/Main.hs:17  verified
+  app/Main.hs:3  verified, hdb moved it to line 5
+  app/Main.hs:40 skip 1 if n > 2  not verified: no code at this line
+
+Stop 1: breakpoint
+  Stack:
+    Main.report  app/Main.hs:17:3
+  Locals:
+    item :: Item = _
+    doubled :: Int = 6
+  Expressions:
+    itemName item :: String = "apple"
+    x: the evaluation threw an exception: boom
+
+      HasCallStack backtrace:
+        error, called at app/Main.hs:4:23 in main:Main
+    y: <interactive>:1:1: error: [GHC-88464]
+          Variable not in scope: y
+    z: mistnet could not evaluate it: hdb did not answer the evaluate request within 30 s
+
+Stop 2: exception
+  Exception: ErrorCall: Prelude.head: empty list
+    HasCallStack backtrace:
+      head, called at app/Main.hs:9:16 in main:Main
+  Stack: none
+  Locals: none
+  Problem: hdb did not answer the scopes request within 30 s
+
+Program output:
+  start
+  apple: 6
+
+End: mistnet ended the session after 2 stops. The program did not finish.
+
+Note: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it.

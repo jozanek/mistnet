@@ -1,0 +1,21 @@
+Breakpoints:
+  app/Main.hs:7  verified
+
+Stop 1: breakpoint
+  Stack:
+    Main.answer  app/Main.hs:7:12
+  Locals:
+    _result :: Int = _
+    x :: Int = _
+  Expressions:
+    x: the evaluation threw an exception: boom
+
+      HasCallStack backtrace:
+        error, called at app/Main.hs:4:23 in thunk-0.1.0.0-inplace-thunk:Main
+    1 + 1 :: Integer = 2
+
+Program output: none
+
+End: mistnet ended the session after 1 stop. The program did not finish.
+
+Note: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it.

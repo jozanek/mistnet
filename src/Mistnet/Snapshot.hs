@@ -1,0 +1,395 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The one-shot snapshot: run a program under hdb, stop at breakpoints,
+-- collect the stack, the local variables and the values of expressions, and
+-- end the session.
+module Mistnet.Snapshot
+  ( -- * Request
+    SnapshotRequest (..)
+  , BreakpointSpec (..)
+  , ExceptionStops (..)
+  , defaultRequest
+  , breakpointAt
+
+    -- * Result
+  , SnapshotResult (..)
+  , BreakpointStatus (..)
+  , Stop (..)
+  , End (..)
+  , StackFrame (..)
+  , Variable (..)
+  , EvaluateResult (..)
+  , ExceptionInfo (..)
+
+    -- * Running
+  , runSnapshot
+  ) where
+
+import Control.Exception (bracket, finally)
+import Control.Monad (forM, void)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
+import Data.Aeson (Value (Null), object, (.=))
+import Data.Either (fromRight, lefts)
+import Data.List (sortOn)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (listToMaybe)
+import Data.Text (Text)
+import Data.Text qualified as T
+import GHC.Clock (getMonotonicTime)
+import Mistnet.Dap.Client
+import Mistnet.Dap.Message
+import Mistnet.Hdb
+import System.FilePath (takeFileName, (</>))
+import System.IO.Temp (withSystemTempDirectory)
+
+data SnapshotRequest = SnapshotRequest
+  { requestProjectRoot :: FilePath
+  -- ^ The absolute path of the project folder.
+  , requestEntryFile :: FilePath
+  -- ^ The file with @main@, relative to the project folder.
+  , requestArgs :: [Text]
+  , requestBreakpoints :: [BreakpointSpec]
+  , requestExceptionStops :: ExceptionStops
+  , requestExpressions :: [Text]
+  -- ^ mistnet evaluates them at each stop, in the top stack frame.
+  , requestMaxStops :: Int
+  , requestLoadTimeout :: Seconds
+  , requestStopTimeout :: Seconds
+  , requestHdb :: Maybe FilePath
+  -- ^ The hdb executable. 'Nothing' means @hdb@ on PATH.
+  , requestTraceFile :: Maybe FilePath
+  }
+  deriving (Eq, Show)
+
+data BreakpointSpec = BreakpointSpec
+  { breakpointFile :: FilePath
+  -- ^ Relative to the project folder.
+  , breakpointLine :: Int
+  , breakpointCondition :: Maybe Text
+  -- ^ Stop only when this Haskell expression is 'True'.
+  , breakpointSkip :: Maybe Int
+  -- ^ Skip the first N hits.
+  }
+  deriving (Eq, Show)
+
+data ExceptionStops = NoExceptionStops | UncaughtExceptions | AllExceptions
+  deriving (Eq, Show)
+
+-- | A request with no breakpoints, one stop at most, and the default
+-- timeouts.
+defaultRequest :: FilePath -> FilePath -> SnapshotRequest
+defaultRequest root entry =
+  SnapshotRequest
+    { requestProjectRoot = root
+    , requestEntryFile = entry
+    , requestArgs = []
+    , requestBreakpoints = []
+    , requestExceptionStops = NoExceptionStops
+    , requestExpressions = []
+    , requestMaxStops = 1
+    , requestLoadTimeout = 300
+    , requestStopTimeout = 60
+    , requestHdb = Nothing
+    , requestTraceFile = Nothing
+    }
+
+breakpointAt :: FilePath -> Int -> BreakpointSpec
+breakpointAt file line = BreakpointSpec file line Nothing Nothing
+
+data SnapshotResult = SnapshotResult
+  { resultProjectRoot :: FilePath
+  , resultBreakpoints :: [BreakpointStatus]
+  , resultStops :: [Stop]
+  , resultOutput :: Text
+  -- ^ What the program wrote to stdout and stderr.
+  , resultEnd :: End
+  }
+  deriving (Eq, Show)
+
+data BreakpointStatus = BreakpointStatus
+  { statusSpec :: BreakpointSpec
+  , statusVerified :: Bool
+  , statusLine :: Maybe Int
+  -- ^ The line where hdb put the breakpoint.
+  , statusMessage :: Maybe Text
+  }
+  deriving (Eq, Show)
+
+data Stop = Stop
+  { stopReason :: Text
+  , stopException :: Maybe ExceptionInfo
+  , stopFrames :: [StackFrame]
+  , stopLocals :: [Variable]
+  , stopValues :: [(Text, Either Text EvaluateResult)]
+  , stopProblems :: [Text]
+  -- ^ What mistnet could not get at this stop.
+  }
+  deriving (Eq, Show)
+
+data End
+  = -- | The program finished, with its exit code if hdb sent one.
+    EndFinished (Maybe Int)
+  | -- | mistnet ended the session after the last stop that was asked for.
+    EndStopLimit
+  | -- | No stop and no program end within the stop timeout.
+    EndTimeout Seconds
+  | -- | hdb could not load the project. The text is hdb's output.
+    EndLoadFailed Text
+  | EndFailed Text
+  deriving (Eq, Show)
+
+runSnapshot :: SnapshotRequest -> IO SnapshotResult
+runSnapshot req = do
+  found <- findHdb (requestHdb req)
+  case found of
+    Left problem -> pure (emptyResult (EndFailed problem))
+    Right hdb ->
+      withSystemTempDirectory "mistnet" $ \tmp ->
+        bracket (startHdb hdb (requestProjectRoot req) (tmp </> "hdb.log")) stopHdb $ \p -> do
+          connected <- connectClient (requestTraceFile req) (hdbPort p) 30 (hdbRunning p)
+          case connected of
+            Left problem -> pure (emptyResult (EndFailed problem))
+            Right client -> runSession client req `finally` closeClient client
+  where
+    emptyResult = SnapshotResult (requestProjectRoot req) [] [] ""
+
+runSession :: Client -> SnapshotRequest -> IO SnapshotResult
+runSession client req = do
+  configured <- setUp client req
+  (statuses, stops, end) <- case configured of
+    Left end -> pure ([], [], end)
+    Right statuses -> do
+      (stops, end) <- collectStops client req
+      pure (statuses, stops, end)
+  disconnect client
+  output <- outputSoFar client
+  let programOutput = T.concat [outputLineText line | line <- output, isProgramOutput line]
+      hdbOutput = T.concat [outputLineText line | line <- output, not (isProgramOutput line)]
+      end' = case end of
+        EndLoadFailed _ -> EndLoadFailed hdbOutput
+        _ -> end
+  pure (SnapshotResult (requestProjectRoot req) statuses stops programOutput end')
+  where
+    isProgramOutput line = outputLineCategory line `elem` [Just "stdout", Just "stderr"]
+
+-- | Start the debug session, and set the breakpoints. The first request
+-- after @launch@ waits until hdb has loaded the project.
+setUp :: Client -> SnapshotRequest -> IO (Either End [BreakpointStatus])
+setUp client req = runExceptT $ do
+  _ <- dap setUpEnd (request client 30 "initialize" initializeArguments)
+  launch <- dap setUpEnd (sendRequest client "launch" (launchArguments req))
+  _ <- dap setUpEnd (awaitResponse client loadTime True launch)
+  waitForInitialized
+  _ <-
+    dap loadEnd $
+      request client loadTime "setExceptionBreakpoints" $
+        object ["filters" .= exceptionFilters (requestExceptionStops req)]
+  statuses <- setBreakpoints client req
+  _ <- dap setUpEnd (request client 30 "configurationDone" Null)
+  pure statuses
+  where
+    loadTime = requestLoadTimeout req
+    loadEnd (TimedOut _) =
+      EndFailed ("hdb did not finish loading the project within " <> tshow loadTime <> " s")
+    loadEnd err = setUpEnd err
+    waitForInitialized = do
+      event <- dap setUpEnd (nextEvent client loadTime)
+      case eventName event of
+        "initialized" -> pure ()
+        "terminated" -> throwE (EndLoadFailed "")
+        _ -> waitForInitialized
+
+-- | An error during the set-up. If the session ended, hdb could not load
+-- the project.
+setUpEnd :: ClientError -> End
+setUpEnd Ended = EndLoadFailed ""
+setUpEnd err = EndFailed (describeClientError err)
+
+dap :: (ClientError -> End) -> IO (Either ClientError a) -> ExceptT End IO a
+dap toEnd action = ExceptT (either (Left . toEnd) Right <$> action)
+
+setBreakpoints :: Client -> SnapshotRequest -> ExceptT End IO [BreakpointStatus]
+setBreakpoints client req = do
+  let indexed = zip [0 :: Int ..] (requestBreakpoints req)
+      byFile =
+        Map.toList (Map.fromListWith (flip (++)) [(breakpointFile spec, [(i, spec)]) | (i, spec) <- indexed])
+  answers <- forM byFile $ \(file, entries) -> do
+    body <-
+      dap setUpEnd $
+        request client 30 "setBreakpoints" $
+          setBreakpointsArguments (requestProjectRoot req) file (map snd entries)
+    replies <-
+      either
+        (throwE . EndFailed . ("cannot read the reply to setBreakpoints: " <>) . T.pack)
+        pure
+        (fieldOf "breakpoints" body)
+    pure (zipWith status entries (map Just replies ++ repeat Nothing))
+  pure (map snd (sortOn fst (concat answers)))
+  where
+    status (i, spec) (Just (BreakpointResult verified line message)) =
+      (i, BreakpointStatus spec verified line message)
+    status (i, spec) Nothing =
+      (i, BreakpointStatus spec False Nothing (Just "hdb sent no answer for this breakpoint"))
+
+-- | What happened while mistnet waited for a stop.
+data Wait
+  = Stopped StoppedBody
+  | Finished (Maybe Int)
+  | WaitFailed End
+
+collectStops :: Client -> SnapshotRequest -> IO ([Stop], End)
+collectStops client req = go []
+  where
+    go stops = do
+      waited <- waitForStop client (requestStopTimeout req)
+      case waited of
+        Finished code -> pure (reverse stops, EndFinished code)
+        WaitFailed end -> pure (reverse stops, end)
+        Stopped body -> do
+          stop <- inspectStop client req body
+          let stops' = stop : stops
+          if length stops' >= requestMaxStops req
+            then pure (reverse stops', EndStopLimit)
+            else case stoppedThreadId body of
+              Nothing ->
+                pure (reverse stops', EndFailed "hdb did not say which thread stopped, so mistnet cannot continue")
+              Just thread -> do
+                continued <- request client 30 "continue" (object ["threadId" .= thread])
+                case continued of
+                  -- The program ended at once. The terminated event waits in the queue.
+                  Left Ended -> go stops'
+                  Left err -> pure (reverse stops', EndFailed (describeClientError err))
+                  Right _ -> go stops'
+
+-- | Wait for a stop or for the end of the program. Other events do not
+-- count, and they do not extend the timeout.
+waitForStop :: Client -> Seconds -> IO Wait
+waitForStop client seconds = do
+  deadline <- (+ fromIntegral seconds) <$> getMonotonicTime
+  let loop exitCode = do
+        now <- getMonotonicTime
+        if now >= deadline
+          then pure (timedOut exitCode)
+          else do
+            event <- nextEvent client (max 1 (ceiling (deadline - now)))
+            case event of
+              Left (TimedOut _) -> pure (timedOut exitCode)
+              Left err -> pure (WaitFailed (EndFailed (describeClientError err)))
+              Right e -> case eventName e of
+                "stopped" -> pure $ case fromBody (eventBody e) of
+                  Right body -> Stopped body
+                  Left problem -> WaitFailed (EndFailed ("cannot read the stopped event: " <> T.pack problem))
+                "exited" -> loop (either (const exitCode) (Just . exitedCode) (fromBody (eventBody e)))
+                "terminated" -> pure (Finished exitCode)
+                _ -> loop exitCode
+      -- An exit code without a terminated event still means that the program finished.
+      timedOut (Just code) = Finished (Just code)
+      timedOut Nothing = WaitFailed (EndTimeout seconds)
+  loop Nothing
+
+-- | Collect the exception, the stack, the local variables and the values of
+-- the expressions. Lazy variables stay unevaluated: mistnet never expands
+-- them, because an expansion that throws ends the hdb session (hdb issue
+-- #405). Values come from @evaluate@ only.
+inspectStop :: Client -> SnapshotRequest -> StoppedBody -> IO Stop
+inspectStop client req body = do
+  let thread = stoppedThreadId body
+  exception <- case thread of
+    Just t | stoppedReason body == "exception" ->
+      Just <$> query client "exceptionInfo" (object ["threadId" .= t]) fromBody
+    _ -> pure Nothing
+  frames <- case thread of
+    Just t -> query client "stackTrace" (object ["threadId" .= t]) (fieldOf "stackFrames")
+    Nothing -> pure (Left "hdb did not say which thread stopped")
+  let top = either (const Nothing) (fmap frameId . listToMaybe) frames
+  locals <- maybe (pure (Right [])) (localsOf client) top
+  values <- forM (requestExpressions req) $ \expression ->
+    (,) expression <$> evaluateIn client top expression
+  pure
+    Stop
+      { stopReason = stoppedReason body
+      , stopException = exception >>= either (const Nothing) Just
+      , stopFrames = fromRight [] frames
+      , stopLocals = fromRight [] locals
+      , stopValues = values
+      , stopProblems =
+          lefts [void frames, void locals] ++ maybe [] (lefts . pure . void) exception
+      }
+
+-- | The variables of the scopes that hdb marks as cheap, one level deep.
+localsOf :: Client -> Int -> IO (Either Text [Variable])
+localsOf client frame = do
+  scopes <- query client "scopes" (object ["frameId" .= frame]) (fieldOf "scopes")
+  case scopes of
+    Left problem -> pure (Left problem)
+    Right list -> do
+      variables <- forM [s | s <- list, not (scopeExpensive s)] $ \s ->
+        query client "variables" (object ["variablesReference" .= scopeReference s]) (fieldOf "variables")
+      pure (concat <$> sequence variables)
+
+evaluateIn :: Client -> Maybe Int -> Text -> IO (Either Text EvaluateResult)
+evaluateIn client frame expression =
+  query client "evaluate" arguments fromBody
+  where
+    arguments =
+      object $
+        ["expression" .= expression, "context" .= ("repl" :: Text)]
+          ++ ["frameId" .= f | Just f <- [frame]]
+
+-- | Send a request, and decode its reply.
+query :: Client -> Text -> Value -> (Value -> Either String a) -> IO (Either Text a)
+query client command arguments decode = do
+  reply <- request client 30 command arguments
+  pure $ case reply of
+    Left err -> Left (describeClientError err)
+    Right body -> either (Left . (("cannot read the reply to " <> command <> ": ") <>) . T.pack) Right (decode body)
+
+disconnect :: Client -> IO ()
+disconnect client = do
+  sent <- sendRequest client "disconnect" (object ["restart" .= False, "terminateDebuggee" .= True])
+  either (const (pure ())) (void . awaitResponse client 5 False) sent
+
+initializeArguments :: Value
+initializeArguments =
+  object
+    [ "adapterID" .= ("haskell-debugger" :: Text)
+    , "clientID" .= ("mistnet" :: Text)
+    , "clientName" .= ("mistnet" :: Text)
+    , "linesStartAt1" .= True
+    , "columnsStartAt1" .= True
+    , "pathFormat" .= ("path" :: Text)
+    , "supportsRunInTerminalRequest" .= False
+    ]
+
+launchArguments :: SnapshotRequest -> Value
+launchArguments req =
+  object
+    [ "request" .= ("launch" :: Text)
+    , "projectRoot" .= requestProjectRoot req
+    , "entryFile" .= (requestProjectRoot req </> requestEntryFile req)
+    , "entryPoint" .= ("main" :: Text)
+    , "entryArgs" .= requestArgs req
+    , "extraGhcArgs" .= ([] :: [Text])
+    ]
+
+exceptionFilters :: ExceptionStops -> [Text]
+exceptionFilters NoExceptionStops = []
+exceptionFilters UncaughtExceptions = ["break-on-error"]
+exceptionFilters AllExceptions = ["break-on-exception"]
+
+setBreakpointsArguments :: FilePath -> FilePath -> [BreakpointSpec] -> Value
+setBreakpointsArguments root file specs =
+  object
+    [ "source" .= object ["name" .= takeFileName file, "path" .= (root </> file)]
+    , "breakpoints" .= map breakpoint specs
+    , "sourceModified" .= False
+    ]
+  where
+    breakpoint spec =
+      object $
+        ["line" .= breakpointLine spec]
+          ++ ["condition" .= condition | Just condition <- [breakpointCondition spec]]
+          ++ ["hitCondition" .= tshow skip | Just skip <- [breakpointSkip spec]]
+
+tshow :: Show a => a -> Text
+tshow = T.pack . show

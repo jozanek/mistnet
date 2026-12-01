@@ -1,0 +1,134 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The text that mistnet prints for a snapshot. The CLI and the MCP
+-- server both print this text.
+--
+-- Paths inside the project folder are relative to it, everywhere, also in
+-- the program output.
+module Mistnet.Render
+  ( renderSnapshot
+  , renderBreakpointSpec
+  ) where
+
+import Data.Text (Text)
+import Data.Text qualified as T
+import Mistnet.Snapshot
+import System.FilePath (addTrailingPathSeparator)
+
+renderSnapshot :: SnapshotResult -> Text
+renderSnapshot result =
+  relative (T.unlines (breakpointLines ++ stopLines ++ outputLines ++ endLines ++ noteLines))
+  where
+    relative = T.replace (T.pack (addTrailingPathSeparator (resultProjectRoot result))) ""
+    breakpointLines
+      | null (resultBreakpoints result) = []
+      | otherwise = "Breakpoints:" : map statusLine' (resultBreakpoints result) ++ [""]
+    stopLines = concat (zipWith renderStop [1 :: Int ..] (resultStops result))
+    outputLines
+      | T.null (resultOutput result) = ["Program output: none", ""]
+      | otherwise = "Program output:" : map (indent "  ") (textLines (resultOutput result)) ++ [""]
+    endLines = renderEnd (length (resultStops result)) (resultEnd result)
+    noteLines
+      | any hasUnevaluated (resultStops result) =
+          ["", "Note: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it."]
+      | otherwise = []
+    hasUnevaluated stop = any ((== "_") . variableValue) (stopLocals stop)
+
+-- | A breakpoint in the syntax of the CLI: @FILE:LINE [skip N] [if CONDITION]@.
+renderBreakpointSpec :: BreakpointSpec -> Text
+renderBreakpointSpec spec =
+  T.pack (breakpointFile spec)
+    <> ":"
+    <> tshow (breakpointLine spec)
+    <> maybe "" ((" skip " <>) . tshow) (breakpointSkip spec)
+    <> maybe "" (" if " <>) (breakpointCondition spec)
+
+statusLine' :: BreakpointStatus -> Text
+statusLine' status = "  " <> renderBreakpointSpec (statusSpec status) <> "  " <> describe
+  where
+    describe
+      | statusVerified status
+      , Just line <- statusLine status
+      , line /= breakpointLine (statusSpec status) =
+          "verified, hdb moved it to line " <> tshow line
+      | statusVerified status = "verified"
+      | otherwise = "not verified" <> maybe "" (": " <>) (statusMessage status)
+
+renderStop :: Int -> Stop -> [Text]
+renderStop n stop =
+  ("Stop " <> tshow n <> ": " <> stopReason stop)
+    : exceptionLines (stopException stop)
+    ++ section "Stack" (map frameText (stopFrames stop))
+    ++ section "Locals" (map variableText (stopLocals stop))
+    ++ (if null (stopValues stop) then [] else section "Expressions" (map valueText (stopValues stop)))
+    ++ map ("  Problem: " <>) (stopProblems stop)
+    ++ [""]
+
+exceptionLines :: Maybe ExceptionInfo -> [Text]
+exceptionLines Nothing = []
+exceptionLines (Just info) =
+  indentBlock "  " (textLines ("Exception: " <> exceptionId info <> maybe "" (": " <>) (exceptionDescription info)))
+    ++ maybe [] (map (indent "    ") . textLines) (exceptionStackTrace info)
+
+section :: Text -> [[Text]] -> [Text]
+section title [] = ["  " <> title <> ": none"]
+section title items = ("  " <> title <> ":") : concatMap (indentBlock "    ") items
+
+-- | Indent the first line with the prefix, and the other lines with two more
+-- spaces.
+indentBlock :: Text -> [Text] -> [Text]
+indentBlock _ [] = []
+indentBlock prefix (first : rest) = indent prefix first : map (indent (prefix <> "  ")) rest
+
+-- | Add the prefix to a line. An empty line stays empty, so that no line
+-- ends with spaces.
+indent :: Text -> Text -> Text
+indent prefix line
+  | T.null line = ""
+  | otherwise = prefix <> line
+
+frameText :: StackFrame -> [Text]
+frameText frame =
+  [ frameName frame
+      <> "  "
+      <> maybe "" (\path -> T.pack path <> ":") (framePath frame)
+      <> tshow (frameLine frame)
+      <> ":"
+      <> tshow (frameColumn frame)
+  ]
+
+variableText :: Variable -> [Text]
+variableText v =
+  textLines (variableName v <> maybe "" (" :: " <>) (variableType v) <> " = " <> variableValue v)
+
+valueText :: (Text, Either Text EvaluateResult) -> [Text]
+valueText (expression, Left problem) =
+  textLines (expression <> ": mistnet could not evaluate it: " <> problem)
+valueText (expression, Right (EvaluateResult value valueType)) =
+  textLines $ case valueType of
+    Just "SomeException" -> expression <> ": the evaluation threw an exception: " <> value
+    Just t | not (T.null t) -> expression <> " :: " <> t <> " = " <> value
+    _ -> expression <> ": " <> value
+
+renderEnd :: Int -> End -> [Text]
+renderEnd stops end = case end of
+  EndFinished (Just code) -> ["End: the program finished with exit code " <> tshow code <> "."]
+  EndFinished Nothing -> ["End: the program finished."]
+  EndStopLimit ->
+    ["End: mistnet ended the session after " <> plural stops "stop" <> ". The program did not finish."]
+  EndTimeout seconds ->
+    ["End: the program did not stop or finish within " <> tshow seconds <> " s. mistnet ended the session."]
+  EndLoadFailed output -> "End: hdb could not load the project. Its output:" : map (indent "  ") (textLines output)
+  EndFailed problem -> ["End: mistnet failed: " <> problem]
+
+plural :: Int -> Text -> Text
+plural 1 word = "1 " <> word
+plural n word = tshow n <> " " <> word <> "s"
+
+textLines :: Text -> [Text]
+textLines text = case T.lines (T.stripEnd text) of
+  [] -> [""]
+  ls -> ls
+
+tshow :: Show a => a -> Text
+tshow = T.pack . show

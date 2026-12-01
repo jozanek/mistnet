@@ -1,0 +1,87 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module RenderTests (renderTests) where
+
+import Data.ByteString.Lazy qualified as BL
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Mistnet.Render (renderBreakpointSpec, renderSnapshot)
+import Mistnet.Snapshot
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.Golden (goldenVsString)
+import Test.Tasty.HUnit (testCase, (@?=))
+
+renderTests :: TestTree
+renderTests =
+  testGroup
+    "Render"
+    [ goldenVsString "a snapshot with two stops" "test/unit/golden/render.txt" $
+        pure (BL.fromStrict (TE.encodeUtf8 (renderSnapshot sample)))
+    , testCase "breakpoint syntax" $
+        renderBreakpointSpec (BreakpointSpec "src/X.hs" 10 (Just "n > 2") (Just 3))
+          @?= "src/X.hs:10 skip 3 if n > 2"
+    , testCase "end lines" $ do
+        endLine (EndFinished (Just 1)) @?= "End: the program finished with exit code 1."
+        endLine (EndFinished Nothing) @?= "End: the program finished."
+        endLine (EndTimeout 60)
+          @?= "End: the program did not stop or finish within 60 s. mistnet ended the session."
+        endLine (EndFailed "cannot find hdb on PATH") @?= "End: mistnet failed: cannot find hdb on PATH"
+    ]
+  where
+    endLine end = last (T.lines (renderSnapshot sample {resultStops = [], resultEnd = end}))
+
+sample :: SnapshotResult
+sample =
+  SnapshotResult
+    { resultProjectRoot = "/work/demo"
+    , resultBreakpoints =
+        [ BreakpointStatus (breakpointAt "app/Main.hs" 17) True (Just 17) Nothing
+        , BreakpointStatus (breakpointAt "app/Main.hs" 3) True (Just 5) Nothing
+        , BreakpointStatus
+            (BreakpointSpec "app/Main.hs" 40 (Just "n > 2") (Just 1))
+            False
+            Nothing
+            (Just "no code at this line")
+        ]
+    , resultStops =
+        [ Stop
+            { stopReason = "breakpoint"
+            , stopException = Nothing
+            , stopFrames = [StackFrame 1 "Main.report" (Just "/work/demo/app/Main.hs") 17 3]
+            , stopLocals = [Variable "item" (Just "Item") "_" True, Variable "doubled" (Just "Int") "6" False]
+            , stopValues =
+                [ ("itemName item", Right (EvaluateResult "\"apple\"" (Just "String")))
+                ,
+                  ( "x"
+                  , Right
+                      ( EvaluateResult
+                          "boom\n\nHasCallStack backtrace:\n  error, called at /work/demo/app/Main.hs:4:23 in main:Main\n"
+                          (Just "SomeException")
+                      )
+                  )
+                ,
+                  ( "y"
+                  , Right (EvaluateResult "<interactive>:1:1: error: [GHC-88464]\n    Variable not in scope: y" (Just ""))
+                  )
+                , ("z", Left "hdb did not answer the evaluate request within 30 s")
+                ]
+            , stopProblems = []
+            }
+        , Stop
+            { stopReason = "exception"
+            , stopException =
+                Just
+                  ( ExceptionInfo
+                      "ErrorCall"
+                      (Just "Prelude.head: empty list")
+                      (Just "HasCallStack backtrace:\n  head, called at /work/demo/app/Main.hs:9:16 in main:Main")
+                  )
+            , stopFrames = []
+            , stopLocals = []
+            , stopValues = []
+            , stopProblems = ["hdb did not answer the scopes request within 30 s"]
+            }
+        ]
+    , resultOutput = "start\napple: 6\n"
+    , resultEnd = EndStopLimit
+    }
