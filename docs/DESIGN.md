@@ -1,8 +1,9 @@
 # mistnet design
 
-This file describes the core: the DAP client and the one-shot `snapshot`.
-The CLI and the MCP server do not exist yet. Both will call the same core
-and print the same text. All text output is in `Mistnet.Render`.
+This file describes the core (the DAP client and the one-shot `snapshot`)
+and its two interfaces, the CLI and the MCP server. Both interfaces call the
+same core and print the same text. All text output is in
+`Mistnet.Render`.
 
 ## Modules
 
@@ -14,6 +15,9 @@ and print the same text. All text output is in `Mistnet.Render`.
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
 | `Mistnet.Snapshot` | One snapshot session: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. |
 | `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`. |
+| `Mistnet.Options` | Check the input of both interfaces, and build the request. Also the breakpoint syntax. |
+| `Mistnet.Cli` | The command line: `mistnet snapshot` and `mistnet mcp`. |
+| `Mistnet.Mcp`, `Mistnet.Mcp.Tool` | The MCP server and its one tool, `snapshot`. |
 
 ## A snapshot, step by step
 
@@ -59,6 +63,28 @@ once. When hdb sends `terminated`, a wait for a reply ends at once.
 | `disconnect` | 2 s |
 | hdb exit after SIGTERM | 2 s, then SIGKILL |
 
+## Interfaces
+
+Both interfaces turn their input into `Mistnet.Options`, and
+`buildRequest` checks it. So they accept the same input and give the same
+error messages. A breakpoint is text in both: `FILE:LINE [skip N] [if
+CONDITION]`.
+
+- **CLI:** `mistnet snapshot` prints the text on stdout. Exit codes: 0
+  when the snapshot ran (also after a stop timeout), 1 when mistnet could
+  not run the program (for example a compile error, or no hdb), 2 for wrong
+  input.
+- **MCP:** `mistnet mcp` runs an MCP server on stdio, with one tool,
+  `snapshot`. Its fields are the CLI options that an agent uses: `project`,
+  `entry`, `args`, `breakpoints`, `exceptions` (`none`, `uncaught` or
+  `all`), `expressions`, `stops` and `timeout`. The settings for the
+  operator (`--hdb`, `--load-timeout`, `--trace`) exist only in the CLI.
+  The MCP server takes hdb from PATH and uses the default load timeout.
+- **Same help:** the tool description has the same facts as the skill file
+  for the CLI (`skills/mistnet/SKILL.md`).
+- **Same text:** integration tests run the CLI and the MCP server with the
+  request of a core test, and compare the text with its golden file.
+
 ## Decisions
 
 - **Own DAP types.** mistnet does not depend on the `dap` package. It
@@ -89,7 +115,4 @@ The golden files show the exact text:
 
 ## Not done yet
 
-- The CLI command `mistnet snapshot` and the MCP server. The core
-  already accepts a trace file (`requestTraceFile`) for the planned
-  `--trace` flag.
 - A session with state (start, continue, step, stop).
