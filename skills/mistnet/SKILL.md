@@ -1,0 +1,61 @@
+---
+name: mistnet
+description: Debug a Haskell program with hdb, the debugger for GHC, through the command mistnet. Use it to see the stack, the local variables and the values of expressions at a line of code or at an exception.
+---
+
+# Debug a Haskell program with mistnet
+
+`mistnet snapshot` runs the program once under hdb, the debugger for GHC.
+It stops at your breakpoints or at exceptions, and prints the stack, the
+local variables and the values of your expressions at each stop. Then the
+session ends.
+
+## Run it
+
+Run it in the project folder, the folder with the `.cabal` file:
+
+    mistnet snapshot --break "src/Report.hs:40" --eval "total"
+
+- `--break SPEC`: a breakpoint, in the form `FILE:LINE [skip N] [if CONDITION]`.
+  - FILE is relative to the project folder.
+  - `skip N` skips the first N hits.
+  - CONDITION is a Haskell expression. The program stops only when it is True.
+  - Repeat `--break` for more breakpoints.
+- `--break-on-error`: stop where the program throws an uncaught exception.
+- `--break-on-exception`: stop at every exception.
+- `--eval EXPR`: a Haskell expression to evaluate at each stop. Repeat it for
+  more.
+- `--stops N`: stop at most N times (default 1). Between two stops, the
+  program continues.
+- `--arg ARG`: an argument for the program. Repeat it for more.
+- `--entry FILE`: the file with `main` (default `app/Main.hs`, else `Main.hs`).
+- `--timeout SECONDS`: wait at most this long for each stop (default 60).
+
+## Read the result
+
+- At a breakpoint, only the variables that the code at that line uses are in
+  scope.
+- `_` is a value that the program has not evaluated yet. Ask for it with
+  `--eval` to see it. An evaluation forces lazy values. If it throws an
+  exception, the result shows the exception.
+- The result also shows the program output so far, and how the session ended,
+  for example with a compile error, or with no stop within the timeout.
+
+## Examples
+
+Stop at the third hit of a line, and see two values:
+
+    mistnet snapshot --break "src/Report.hs:40 skip 2" --eval "total" --eval "length rows"
+
+Stop only when a condition is True:
+
+    mistnet snapshot --break "src/Report.hs:40 if total > 100" --eval "row"
+
+Find where an uncaught exception comes from:
+
+    mistnet snapshot --break-on-error
+
+## Limits
+
+- Each call runs the program from the start.
+- The program cannot read stdin.
