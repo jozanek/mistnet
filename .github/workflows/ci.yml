@@ -73,3 +73,21 @@ jobs:
         with:
           path: '["src/", "app/", "test/unit/", "test/integration/Main.hs", "test/integration/ClientTests.hs", "test/integration/SnapshotTests.hs", "test/integration/FailureTests.hs", "test/integration/CliTests.hs", "test/integration/McpTests.hs"]'
           fail-on: suggestion
+
+  fourmolu:
+    name: fourmolu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The same version as the local checks. The settings are in
+      # fourmolu.yaml. The line numbers in the test programs matter, so
+      # fourmolu does not format them.
+      - uses: haskell-actions/run-fourmolu@v13
+        with:
+          version: '0.21.0.0'
+          pattern: |
+            src/**/*.hs
+            app/**/*.hs
+            test/unit/**/*.hs
+            test/integration/*.hs
