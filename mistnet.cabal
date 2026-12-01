@@ -29,6 +29,7 @@ library
                     Mistnet.Mcp.Tool
                     Mistnet.Options
                     Mistnet.Render
+                    Mistnet.Signals
                     Mistnet.Snapshot
   build-depends:    base ^>=4.22,
                     aeson,
@@ -86,6 +87,7 @@ test-suite integration
                     ClientTests
                     FailureTests
                     McpTests
+                    SignalTests
                     SnapshotTests
   ghc-options:      -threaded
   build-tool-depends: mistnet:mistnet
@@ -100,4 +102,5 @@ test-suite integration
                     tasty-golden,
                     tasty-hunit,
                     temporary,
-                    text
+                    text,
+                    unix

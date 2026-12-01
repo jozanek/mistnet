@@ -71,7 +71,7 @@ jobs:
       # The programs in test/integration/programs are test data: no hlint.
       - uses: haskell-actions/hlint-run@v2
         with:
-          path: '["src/", "app/", "test/unit/", "test/integration/Main.hs", "test/integration/ClientTests.hs", "test/integration/SnapshotTests.hs", "test/integration/FailureTests.hs", "test/integration/CliTests.hs", "test/integration/McpTests.hs"]'
+          path: '["src/", "app/", "test/unit/", "test/integration/Main.hs", "test/integration/ClientTests.hs", "test/integration/SnapshotTests.hs", "test/integration/FailureTests.hs", "test/integration/CliTests.hs", "test/integration/McpTests.hs", "test/integration/SignalTests.hs"]'
           fail-on: suggestion
 
   fourmolu:

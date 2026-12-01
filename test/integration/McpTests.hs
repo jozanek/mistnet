@@ -3,7 +3,12 @@
 
 -- | Talk to @mistnet mcp@ over stdio, as an MCP client does. cabal puts
 -- the executable on PATH for this test suite (build-tool-depends).
-module McpTests (mcpTests) where
+module McpTests
+  ( mcpTests
+  , Server (..)
+  , handshake
+  , send
+  ) where
 
 import Control.Exception (bracket)
 import Control.Monad (void)
@@ -71,16 +76,22 @@ withServer action = do
     $ \case
       (Just input, Just output, _, _) -> do
         let server = Server input output
-        _ <-
-          call server 1 "initialize" $
-            object
-              [ "protocolVersion" .= ("2025-06-18" :: Text)
-              , "capabilities" .= object []
-              , "clientInfo" .= object ["name" .= ("mistnet-test" :: Text), "version" .= ("0" :: Text)]
-              ]
-        send server (object ["jsonrpc" .= ("2.0" :: Text), "method" .= ("notifications/initialized" :: Text)])
+        handshake server
         action server
       _ -> assertFailure "cannot start mistnet mcp"
+
+-- | The MCP handshake: the initialize request, then the initialized
+-- notification.
+handshake :: Server -> IO ()
+handshake server = do
+  _ <-
+    call server 1 "initialize" $
+      object
+        [ "protocolVersion" .= ("2025-06-18" :: Text)
+        , "capabilities" .= object []
+        , "clientInfo" .= object ["name" .= ("mistnet-test" :: Text), "version" .= ("0" :: Text)]
+        ]
+  send server (object ["jsonrpc" .= ("2.0" :: Text), "method" .= ("notifications/initialized" :: Text)])
 
 -- | Send a request, and wait for the reply with the same id.
 call :: Server -> Int -> Text -> Value -> IO Value

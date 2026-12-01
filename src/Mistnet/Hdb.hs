@@ -11,7 +11,7 @@ module Mistnet.Hdb
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (bracket)
+import Control.Exception (bracket, uninterruptibleMask_)
 import Control.Monad (unless, void, when)
 import Data.Maybe (isNothing)
 import Data.Text (Text)
@@ -77,8 +77,11 @@ hdbRunning p = isNothing <$> getProcessExitCode (hdbHandle p)
 -- | Stop hdb. @hdb server@ keeps running after the client disconnects, so
 -- send SIGTERM. While the program runs, hdb does not react to SIGTERM. So if
 -- hdb still runs after 2 seconds, send SIGKILL.
+--
+-- No exception can stop this halfway, for example after a signal
+-- ("Mistnet.Signals"). It takes at most about 2 seconds.
 stopHdb :: HdbProcess -> IO ()
-stopHdb p = do
+stopHdb p = uninterruptibleMask_ $ do
   running <- hdbRunning p
   when running $ do
     terminateProcess (hdbHandle p)

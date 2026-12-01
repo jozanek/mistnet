@@ -39,6 +39,7 @@ import GHC.Clock (getMonotonicTime)
 import Mistnet.Dap.Client
 import Mistnet.Dap.Message
 import Mistnet.Hdb
+import Mistnet.Signals (stopOnSignal)
 import System.FilePath (takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 
@@ -138,8 +139,10 @@ data End
   | EndFailed Text
   deriving (Eq, Show)
 
+-- | Run one snapshot. hdb stops at the end, also after an exception or a
+-- signal ('stopOnSignal').
 runSnapshot :: SnapshotRequest -> IO SnapshotResult
-runSnapshot req = do
+runSnapshot req = stopOnSignal $ do
   found <- findHdb (requestHdb req)
   case found of
     Left problem -> pure (emptyResult (EndFailed problem))

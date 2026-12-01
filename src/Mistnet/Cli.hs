@@ -7,10 +7,12 @@ module Mistnet.Cli
   , commandInfo
   ) where
 
+import Control.Exception (catch)
 import Data.Text.IO qualified as TIO
 import Mistnet.Mcp (runMcpServer)
 import Mistnet.Options
 import Mistnet.Render (renderSnapshot)
+import Mistnet.Signals (Terminated (..), installSignalHandlers)
 import Mistnet.Snapshot
 import Options.Applicative
 import System.Exit (ExitCode (..), exitWith)
@@ -22,16 +24,23 @@ data Command
   deriving (Eq, Show)
 
 -- | Exit codes: 0 when the snapshot ran, 1 when mistnet could not run the
--- program, 2 for wrong input.
+-- program, 2 for wrong input, 143 after SIGTERM. After SIGINT, GHC ends the
+-- program with SIGINT. On both signals, mistnet stops hdb first.
 main :: IO ()
 main = do
+  installSignalHandlers
   -- GHC's messages contain characters outside ASCII.
   hSetEncoding stdout utf8
   hSetEncoding stderr utf8
-  parsed <- execParser commandInfo
-  case parsed of
-    SnapshotCommand options -> runSnapshotCommand options
-    McpCommand -> runMcpServer
+  run `catch` \Terminated -> do
+    TIO.hPutStrLn stderr "mistnet: stopped by SIGTERM"
+    exitWith (ExitFailure 143)
+  where
+    run = do
+      parsed <- execParser commandInfo
+      case parsed of
+        SnapshotCommand options -> runSnapshotCommand options
+        McpCommand -> runMcpServer
 
 runSnapshotCommand :: Options -> IO ()
 runSnapshotCommand options = do

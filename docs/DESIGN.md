@@ -13,6 +13,7 @@ same core and print the same text. All text output is in
 | `Mistnet.Dap.Message` | The DAP messages that mistnet uses. Only the fields that it reads. |
 | `Mistnet.Dap.Client` | The TCP connection, a reader thread, requests, events, output and the trace file. |
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
+| `Mistnet.Signals` | Stop hdb when SIGTERM or SIGINT stops mistnet. |
 | `Mistnet.Snapshot` | One snapshot session: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. |
 | `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`. |
 | `Mistnet.Options` | Check the input of both interfaces, and build the request. Also the breakpoint syntax. |
@@ -73,7 +74,7 @@ CONDITION]`.
 - **CLI:** `mistnet snapshot` prints the text on stdout. Exit codes: 0
   when the snapshot ran (also after a stop timeout), 1 when mistnet could
   not run the program (for example a compile error, or no hdb), 2 for wrong
-  input.
+  input, 143 after SIGTERM.
 - **MCP:** `mistnet mcp` runs an MCP server on stdio, with one tool,
   `snapshot`. Its fields are the CLI options that an agent uses: `project`,
   `entry`, `args`, `breakpoints`, `exceptions` (`none`, `uncaught` or
@@ -100,6 +101,13 @@ CONDITION]`.
   out hdb's long list of GHC flags.
 - **Relative paths.** The text shows paths inside the project folder
   relative to it, everywhere, also in the program output.
+- **Signals.** On SIGTERM, a GHC program ends at once, and no cleanup code
+  runs. On SIGINT, GHC throws `UserInterrupt` to the main thread only, but
+  the MCP server runs each tool call in its own thread. In both cases hdb
+  kept running. So `Mistnet.Signals` handles both signals. It throws an
+  exception to each thread that runs a snapshot, waits until they have
+  stopped hdb, and then stops the main thread. `stopHdb` cannot be stopped
+  halfway. After SIGKILL, hdb still keeps running.
 - **Test programs.** The integration tests run real hdb on the small
   programs in `test/integration/programs/`. Their line numbers matter,
   because the golden files contain them.
