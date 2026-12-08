@@ -12,6 +12,7 @@ import Data.Text.IO qualified as TIO
 import Mistnet.Mcp (runMcpServer)
 import Mistnet.Options
 import Mistnet.Render (renderSnapshot)
+import Mistnet.ScriptSnapshot (runScriptSnapshot)
 import Mistnet.Signals (Terminated (..), installSignalHandlers)
 import Mistnet.Snapshot
 import Options.Applicative
@@ -50,7 +51,9 @@ runSnapshotCommand options = do
       TIO.hPutStrLn stderr ("mistnet: " <> problem)
       exitWith (ExitFailure 2)
     Right req -> do
-      result <- runSnapshot req
+      result <- case optionsBackend options of
+        DapBackend -> runSnapshot req
+        ScriptBackend -> runScriptSnapshot req
       TIO.putStr (renderSnapshot result)
       exitWith $ case resultEnd result of
         EndLoadFailed _ -> ExitFailure 1
@@ -118,6 +121,23 @@ snapshotOptions =
       )
     <*> optional (strOption (long "hdb" <> metavar "PATH" <> help "The hdb executable (default: hdb on PATH)"))
     <*> optional (strOption (long "trace" <> metavar "FILE" <> help "Write every DAP message to FILE"))
+    <*> backend
+
+backend :: Parser Backend
+backend =
+  option
+    (eitherReader readBackend)
+    ( long "backend"
+        <> metavar "dap|script"
+        <> value DapBackend
+        <> help
+          "How mistnet talks to hdb: dap (the default) or script. script is experimental. \
+          \It needs an hdb with the script API, newer than 0.15.0.0."
+    )
+  where
+    readBackend "dap" = Right DapBackend
+    readBackend "script" = Right ScriptBackend
+    readBackend other = Left ("unknown backend: " ++ other ++ ". Use dap or script.")
 
 exceptionStops :: Parser ExceptionStops
 exceptionStops =

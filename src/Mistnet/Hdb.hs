@@ -6,6 +6,7 @@ module Mistnet.Hdb
   , hdbPort
   , findHdb
   , startHdb
+  , startHdbCli
   , stopHdb
   , hdbRunning
   ) where
@@ -19,7 +20,7 @@ import Data.Text qualified as T
 import Network.Socket qualified as N
 import System.Directory (doesFileExist, findExecutable)
 import System.Environment (getEnvironment)
-import System.IO (IOMode (WriteMode), openFile)
+import System.IO (Handle, IOMode (WriteMode), openFile)
 import System.Posix.Signals (sigKILL, signalProcess)
 import System.Process
 
@@ -70,6 +71,24 @@ startHdb hdb projectRoot logFile = do
         , std_err = UseHandle logHandle
         }
   pure (HdbProcess handle port)
+
+-- | Start @hdb cli@ in the project folder, with the entry file and the
+-- extra GHC arguments. The caller writes the commands to the returned
+-- handle. stdout and stderr go to the log file, as for 'startHdb'.
+--
+-- @hdb cli@ opens no port, so 'hdbPort' is 0.
+startHdbCli :: FilePath -> FilePath -> FilePath -> [String] -> FilePath -> IO (HdbProcess, Handle)
+startHdbCli hdb projectRoot entryFile ghcArgs logFile = do
+  logHandle <- openFile logFile WriteMode
+  (Just stdinHandle, _, _, handle) <-
+    createProcess
+      (proc hdb (["cli", "-v", "0", entryFile] ++ concat [["--extra-ghc-args", arg] | arg <- ghcArgs]))
+        { cwd = Just projectRoot
+        , std_in = CreatePipe
+        , std_out = UseHandle logHandle
+        , std_err = UseHandle logHandle
+        }
+  pure (HdbProcess handle 0, stdinHandle)
 
 hdbRunning :: HdbProcess -> IO Bool
 hdbRunning p = isNothing <$> getProcessExitCode (hdbHandle p)

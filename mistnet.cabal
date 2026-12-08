@@ -12,6 +12,8 @@ category:           Development, Debug
 build-type:         Simple
 extra-doc-files:    README.md
                     CHANGELOG.md
+-- Mistnet.ScriptSnapshot reads it at compile time.
+extra-source-files: script/MistnetSnapshot.hs
 tested-with:        GHC == 9.14.1
 
 common shared
@@ -30,6 +32,7 @@ library
                     Mistnet.Mcp.Tool
                     Mistnet.Options
                     Mistnet.Render
+                    Mistnet.ScriptSnapshot
                     Mistnet.Signals
                     Mistnet.Snapshot
   build-depends:    base ^>=4.22,
@@ -43,6 +46,7 @@ library
                     optparse-applicative,
                     process,
                     stm,
+                    template-haskell,
                     temporary,
                     text,
                     transformers,

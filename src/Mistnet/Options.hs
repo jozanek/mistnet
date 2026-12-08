@@ -5,6 +5,7 @@
 -- the same input and give the same error messages.
 module Mistnet.Options
   ( Options (..)
+  , Backend (..)
   , defaultOptions
   , buildRequest
   , parseBreakpointSpec
@@ -34,7 +35,17 @@ data Options = Options
   , optionsLoadTimeout :: Maybe Int
   , optionsHdb :: Maybe FilePath
   , optionsTrace :: Maybe FilePath
+  , optionsBackend :: Backend
   }
+  deriving (Eq, Show)
+
+-- | How mistnet talks to hdb.
+data Backend
+  = -- | @hdb server@ over DAP. The default.
+    DapBackend
+  | -- | @hdb cli@ with an hdb script. Experimental: it needs an hdb with the
+    -- script API (newer than 0.15.0.0).
+    ScriptBackend
   deriving (Eq, Show)
 
 defaultOptions :: Options
@@ -51,6 +62,7 @@ defaultOptions =
     , optionsLoadTimeout = Nothing
     , optionsHdb = Nothing
     , optionsTrace = Nothing
+    , optionsBackend = DapBackend
     }
 
 -- | Check the options, and build the request. 'Left' is a message about
