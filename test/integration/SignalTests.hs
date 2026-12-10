@@ -4,8 +4,9 @@
 -- | Stop mistnet with a signal during a snapshot. mistnet must stop hdb
 -- before it exits.
 --
--- hdb is a child process of mistnet. The tests find it with @pgrep -P@.
--- When a test fails, it kills the hdb processes that it found.
+-- hdb is a child process of mistnet, and the program runs in a child of hdb
+-- (the external interpreter). The tests find them with @pgrep -P@. When a
+-- test fails, it kills the processes that it found.
 module SignalTests (signalTests) where
 
 import Control.Concurrent (threadDelay)
@@ -21,6 +22,7 @@ import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (Handle, IOMode (WriteMode), openFile)
 import System.IO.Temp (withSystemTempDirectory)
+import System.Posix.Files (setFileMode)
 import System.Posix.Signals (Signal, nullSignal, sigINT, sigKILL, sigTERM, signalProcess)
 import System.Posix.Types (ProcessID)
 import System.Process
@@ -47,6 +49,36 @@ signalTests =
       -- code is -2.
       testCase "SIGINT during an MCP tool call stops hdb" $
         mcpToolCall sigINT (ExitFailure (-2))
+    , testCase "an hdb that ignores SIGTERM is killed with its child process" $
+        withSystemTempDirectory "mistnet-test" $ \tmp -> do
+          let fakeHdb = tmp </> "hdb"
+              pidFile = tmp </> "pids"
+          -- The script is a fake hdb. It ignores SIGTERM and starts a child
+          -- that does the same, so only SIGKILL stops them. The child runs in
+          -- a process group of its own, as the external interpreter of hdb
+          -- does. The fake hdb never opens the port, so mistnet waits for the
+          -- connection. The script writes the process IDs of itself and of
+          -- the child to a file.
+          writeFile fakeHdb $
+            unlines
+              [ "#!/bin/sh"
+              , "trap '' TERM"
+              , "perl -e 'setpgrp(0, 0); $SIG{TERM} = \"IGNORE\"; exec \"sleep\", \"300\"' &"
+              , "echo \"$$ $!\" > '" ++ pidFile ++ "'"
+              , "wait"
+              ]
+          setFileMode fakeHdb 0o700
+          root <- makeAbsolute "test/integration/programs/idle"
+          withAgent ["snapshot", "--project", root, "--hdb", fakeHdb, "--timeout", "120"] $ \agent _ -> do
+            waitFor "the process IDs of the fake hdb" ((== 2) . length . words <$> readFileIfExists pidFile)
+            pids <- map read . words <$> readFileIfExists pidFile
+            pid <- agentPid agent
+            signalProcess sigTERM pid
+            code <- timeout 30000000 (waitForProcess agent)
+            running <- stillRunning (50 :: Int) pids
+            mapM_ kill running
+            assertBool ("the fake hdb or its child still runs after mistnet exited: " ++ show running) (null running)
+            code @?= Just (ExitFailure 143)
     ]
 
 -- | Start a snapshot of the idle program through the MCP server. Then send
@@ -90,30 +122,35 @@ withAgent arguments action = do
       _ -> assertFailure "cannot start mistnet"
   where
     killAll agent = do
-      getPid agent >>= mapM_ (\pid -> childPids pid >>= mapM_ kill >> kill pid)
+      getPid agent >>= mapM_ (\pid -> descendants pid >>= mapM_ kill >> kill pid)
       void (waitForProcess agent)
 
--- | Send the signal to mistnet. mistnet must stop hdb, and then exit
--- with the expected exit code.
+-- | Send the signal to mistnet. mistnet must stop hdb and the processes of
+-- hdb, and then exit with the expected exit code.
 stopAndCheck :: ProcessHandle -> Signal -> ExitCode -> Assertion
 stopAndCheck agent signal expected = do
   pid <- agentPid agent
   hdbs <- childPids pid
   assertBool "hdb does not run as a child of mistnet" (not (null hdbs))
+  -- Find the processes now: when hdb has exited, its children are no longer
+  -- children of hdb.
+  processes <- descendants pid
   signalProcess signal pid
   code <- timeout 30000000 (waitForProcess agent)
-  running <- stillRunning (50 :: Int) hdbs
+  running <- stillRunning (50 :: Int) processes
   mapM_ kill running
-  assertBool ("hdb still runs after mistnet exited: " ++ show running) (null running)
+  assertBool ("hdb or a process of hdb still runs after mistnet exited: " ++ show running) (null running)
   code @?= Just expected
+
+-- | Wait at most n times 0.1 s until the processes have exited. Return the
+-- processes that still run.
+stillRunning :: Int -> [ProcessID] -> IO [ProcessID]
+stillRunning n pids = do
+  running <- filterM isRunning pids
+  if null running || n <= 0
+    then pure running
+    else threadDelay 100000 >> stillRunning (n - 1) running
   where
-    -- Wait at most n times 0.1 s until the processes have exited. Return the
-    -- processes that still run.
-    stillRunning n pids = do
-      running <- filterM isRunning pids
-      if null running || n <= 0
-        then pure running
-        else threadDelay 100000 >> stillRunning (n - 1) running
     isRunning p = either (\(_ :: IOException) -> False) (const True) <$> try (signalProcess nullSignal p)
 
 agentPid :: ProcessHandle -> IO ProcessID
@@ -124,6 +161,18 @@ childPids :: ProcessID -> IO [ProcessID]
 childPids pid = do
   (_, out, _) <- readProcessWithExitCode "pgrep" ["-P", show pid] ""
   pure (map read (lines out))
+
+-- | The children of a process, their children, and so on.
+descendants :: ProcessID -> IO [ProcessID]
+descendants pid = do
+  children <- childPids pid
+  (children ++) . concat <$> mapM descendants children
+
+-- | The content of a file, or an empty text if the file does not exist yet.
+readFileIfExists :: FilePath -> IO String
+readFileIfExists path = do
+  exists <- doesFileExist path
+  if exists then readFile path else pure ""
 
 kill :: ProcessID -> IO ()
 kill pid = void (try (signalProcess sigKILL pid) :: IO (Either IOException ()))
