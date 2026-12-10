@@ -17,11 +17,12 @@ import Data.ByteString qualified as BS
 import Data.Text (Text)
 import McpTests (Server (..), handshake, send)
 import MistnetProcess (mistnetProcess)
-import System.Directory (doesFileExist, getPermissions, makeAbsolute, setOwnerExecutable, setPermissions)
+import System.Directory (doesFileExist, makeAbsolute)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (Handle, IOMode (WriteMode), openFile)
 import System.IO.Temp (withSystemTempDirectory)
+import System.Posix.Files (setFileMode)
 import System.Posix.Signals (Signal, nullSignal, sigINT, sigKILL, sigTERM, signalProcess)
 import System.Posix.Types (ProcessID)
 import System.Process
@@ -66,12 +67,11 @@ signalTests =
               , "echo \"$$ $!\" > '" ++ pidFile ++ "'"
               , "wait"
               ]
-          getPermissions fakeHdb >>= setPermissions fakeHdb . setOwnerExecutable True
+          setFileMode fakeHdb 0o700
           root <- makeAbsolute "test/integration/programs/idle"
           withAgent ["snapshot", "--project", root, "--hdb", fakeHdb, "--timeout", "120"] $ \agent _ -> do
             waitFor "the process IDs of the fake hdb" ((== 2) . length . words <$> readFileIfExists pidFile)
-            content <- readFileIfExists pidFile
-            let pids = map read (words content) :: [ProcessID]
+            pids <- map read . words <$> readFileIfExists pidFile
             pid <- agentPid agent
             signalProcess sigTERM pid
             code <- timeout 30000000 (waitForProcess agent)

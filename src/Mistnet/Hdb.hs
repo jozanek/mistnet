@@ -12,7 +12,7 @@ module Mistnet.Hdb
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, bracket, try, uninterruptibleMask_)
-import Control.Monad (unless, void, when)
+import Control.Monad (forM_, unless, void, when)
 import Data.Maybe (isNothing, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -77,14 +77,14 @@ hdbRunning :: HdbProcess -> IO Bool
 hdbRunning p = isNothing <$> getProcessExitCode (hdbHandle p)
 
 -- | Stop hdb. @hdb server@ keeps running after the client disconnects, so
--- send SIGTERM. hdb exits on SIGTERM in about 0.1 seconds, also while the
--- program runs (checked with hdb 0.15.0.0), and the external interpreter
--- that runs the program exits with it. If hdb still runs after 2 seconds,
--- send SIGKILL to hdb and to all processes that it started. A SIGKILL to
--- hdb alone would leave the external interpreter running.
+-- send SIGTERM. hdb exits on SIGTERM, also while the program runs, and the
+-- external interpreter that runs the program exits with it. If hdb still
+-- runs after 2 seconds, send SIGKILL to hdb and to every process that it
+-- started. A SIGKILL to hdb alone would leave the external interpreter
+-- running.
 --
 -- No exception can stop this halfway, for example after a signal
--- ("Mistnet.Signals"). It takes at most about 2 seconds.
+-- ("Mistnet.Signals"). It takes about 2 seconds at most.
 stopHdb :: HdbProcess -> IO ()
 stopHdb p = uninterruptibleMask_ $ do
   running <- hdbRunning p
@@ -94,8 +94,9 @@ stopHdb p = uninterruptibleMask_ $ do
     unless exited $ do
       -- hdb still runs, so its children are still linked to it.
       pid <- getPid (hdbHandle p)
-      family <- maybe (pure []) descendants pid
-      mapM_ kill (family ++ maybe [] pure pid)
+      forM_ pid $ \hdbPid -> do
+        family <- descendants hdbPid
+        mapM_ kill (hdbPid : family)
       void (waitForProcess (hdbHandle p))
   where
     kill pid = void (try (signalProcess sigKILL pid) :: IO (Either IOException ()))
@@ -109,8 +110,8 @@ stopHdb p = uninterruptibleMask_ $ do
 -- so on. The list comes from the process table, which @ps@ prints. Without
 -- @ps@, the list is empty.
 --
--- A process group does not work here. hdb starts the external interpreter in
--- a process group of its own.
+-- This does not use a process group, because hdb starts the external
+-- interpreter in a process group of its own.
 descendants :: ProcessID -> IO [ProcessID]
 descendants root = do
   result <- try (readProcessWithExitCode "ps" ["-A", "-o", "pid=,ppid="] "")
@@ -121,7 +122,8 @@ descendants root = do
     parse line = case map readMaybe (words line) of
       [Just pid, Just parent] -> Just (pid, parent)
       _ -> Nothing
-    below parents table =
-      case [pid | (pid, parent) <- table, parent `elem` parents, pid `notElem` parents] of
+    -- The processes in the table that are below the processes in "seen".
+    below seen table =
+      case [pid | (pid, parent) <- table, parent `elem` seen, pid `notElem` seen] of
         [] -> []
-        children -> children ++ below (parents ++ children) table
+        new -> new ++ below (seen ++ new) table

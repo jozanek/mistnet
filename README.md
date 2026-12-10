@@ -160,8 +160,8 @@ hlint src app test/unit test/integration/*.hs
 fourmolu -i src app test/unit test/integration/*.hs
 ```
 
-- `cabal test integration` also needs hdb 0.15.0.0 and `pgrep` on PATH. It
-  takes about 1 minute.
+- `cabal test integration` also needs hdb 0.15.0.0, `pgrep`, `ps` and
+  `perl` on PATH. It takes about 1 minute.
 - Use fourmolu 0.21.0.0. The settings are in `fourmolu.yaml`. CI checks
   the format with the same version.
 - hlint and fourmolu skip `test/integration/programs/`. Those programs are
