@@ -11,9 +11,9 @@ module Mistnet.Hdb
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (bracket, uninterruptibleMask_)
+import Control.Exception (IOException, bracket, try, uninterruptibleMask_)
 import Control.Monad (unless, void, when)
-import Data.Maybe (isNothing)
+import Data.Maybe (isNothing, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Network.Socket qualified as N
@@ -21,7 +21,9 @@ import System.Directory (doesFileExist, findExecutable)
 import System.Environment (getEnvironment)
 import System.IO (IOMode (WriteMode), openFile)
 import System.Posix.Signals (sigKILL, signalProcess)
+import System.Posix.Types (ProcessID)
 import System.Process
+import Text.Read (readMaybe)
 
 data HdbProcess = HdbProcess
   { hdbHandle :: ProcessHandle
@@ -75,8 +77,11 @@ hdbRunning :: HdbProcess -> IO Bool
 hdbRunning p = isNothing <$> getProcessExitCode (hdbHandle p)
 
 -- | Stop hdb. @hdb server@ keeps running after the client disconnects, so
--- send SIGTERM. While the program runs, hdb does not react to SIGTERM. So if
--- hdb still runs after 2 seconds, send SIGKILL.
+-- send SIGTERM. hdb exits on SIGTERM in about 0.1 seconds, also while the
+-- program runs (checked with hdb 0.15.0.0), and the external interpreter
+-- that runs the program exits with it. If hdb still runs after 2 seconds,
+-- send SIGKILL to hdb and to all processes that it started. A SIGKILL to
+-- hdb alone would leave the external interpreter running.
 --
 -- No exception can stop this halfway, for example after a signal
 -- ("Mistnet.Signals"). It takes at most about 2 seconds.
@@ -87,11 +92,36 @@ stopHdb p = uninterruptibleMask_ $ do
     terminateProcess (hdbHandle p)
     exited <- waitForExit (20 :: Int)
     unless exited $ do
-      getPid (hdbHandle p) >>= mapM_ (signalProcess sigKILL)
+      -- hdb still runs, so its children are still linked to it.
+      pid <- getPid (hdbHandle p)
+      family <- maybe (pure []) descendants pid
+      mapM_ kill (family ++ maybe [] pure pid)
       void (waitForProcess (hdbHandle p))
   where
+    kill pid = void (try (signalProcess sigKILL pid) :: IO (Either IOException ()))
     -- Check every 0.1 seconds, at most n times.
     waitForExit 0 = pure False
     waitForExit n = do
       running <- hdbRunning p
       if running then threadDelay 100000 >> waitForExit (n - 1) else pure True
+
+-- | The processes that a process started: its children, their children, and
+-- so on. The list comes from the process table, which @ps@ prints. Without
+-- @ps@, the list is empty.
+--
+-- A process group does not work here. hdb starts the external interpreter in
+-- a process group of its own.
+descendants :: ProcessID -> IO [ProcessID]
+descendants root = do
+  result <- try (readProcessWithExitCode "ps" ["-A", "-o", "pid=,ppid="] "")
+  pure $ case result of
+    Left (_ :: IOException) -> []
+    Right (_, out, _) -> below [root] (mapMaybe parse (lines out))
+  where
+    parse line = case map readMaybe (words line) of
+      [Just pid, Just parent] -> Just (pid, parent)
+      _ -> Nothing
+    below parents table =
+      case [pid | (pid, parent) <- table, parent `elem` parents, pid `notElem` parents] of
+        [] -> []
+        children -> children ++ below (parents ++ children) table

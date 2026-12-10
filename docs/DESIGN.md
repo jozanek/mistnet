@@ -48,7 +48,10 @@ same core and print the same text. All text output is in
    Then `continue`, until the stop limit.
 9. `disconnect`, with a wait of 2 seconds. After a stop timeout, skip it:
    the program still runs, and hdb cannot answer then.
-10. Stop hdb: SIGTERM, and SIGKILL after 2 seconds.
+10. Stop hdb: SIGTERM, and SIGKILL after 2 seconds. The SIGKILL goes to hdb
+    and to every process that hdb started (found with `ps`), also the
+    external interpreter that runs the program. The interpreter has its own
+    process group, so a signal to the group of hdb would miss it.
 
 ## Timeouts
 
