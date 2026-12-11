@@ -94,8 +94,10 @@ the exception, and the session continues.
   flags and how to read the output. Put it where your agent reads skills or
   instructions. mistnet and hdb must be on PATH.
 - **MCP:** `mistnet mcp` runs an MCP server on stdio. It has one tool,
-  `snapshot`, with the same options as the CLI. The server takes hdb from
-  PATH. Many MCP clients read a configuration in this form:
+  `snapshot`. The tool has the options that an agent needs (not
+  `--load-timeout`, `--hdb` and `--trace`), and it prints the same text as
+  the CLI. The server takes hdb from PATH. Many MCP clients read a
+  configuration in this form:
 
   ```json
   {
@@ -109,6 +111,10 @@ the exception, and the session continues.
   ```
 
 The skill file and the tool description give the agent the same facts.
+
+A program that starts from an app, for example an editor, can have a shorter
+PATH than your shell. If it cannot find mistnet or hdb, give the full path in
+`command`, or set `PATH` in an `env` entry of the server.
 
 ## Security
 
@@ -135,8 +141,23 @@ tab of this repository. Do not open a public issue for it.
 
 - Each snapshot runs the program from the start. There is no session with
   state (start, continue, step) yet.
+- Each snapshot loads the whole project again. A small program takes 2 to
+  4 s. A project with 141 modules took 15 to 18 s. The first load can take
+  much longer, for example over a minute: hdb loads all components, with
+  the tests and benchmarks, and cabal may have to build their dependencies.
+- Breakpoints work only in modules of the project. To stop inside a
+  library, the source of the library must be a package of the project (a
+  line in `cabal.project`).
+- A package outside the project folder needs a breakpoint path with `..`,
+  for example `../lib/src/Lib.hs:5`. With the normal path, mistnet says that
+  hdb cannot stop at this line. hdb compares paths as text
+  ([hdb issue #422](https://github.com/well-typed/haskell-debugger/issues/422)).
+- A project cannot load when a test suite or benchmark has
+  `build-tool-depends` on an executable of the same project. hdb loads all
+  components in one REPL, and cabal cannot build that executable.
 - The program cannot read stdin.
-- macOS and Linux only: mistnet uses the `unix` package to stop hdb.
+- macOS and Linux only. mistnet uses the `unix` package to stop hdb, and the
+  `ps` command if hdb ignores SIGTERM.
 - hdb sends no exit code. So a program that crashes ends with "the program
   finished". The crash text is in the program output.
 
