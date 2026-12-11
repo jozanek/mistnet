@@ -26,8 +26,15 @@ renderSnapshot result =
       | otherwise = "Breakpoints:" : map statusLine' (resultBreakpoints result) ++ [""]
     stopLines = concat (zipWith renderStop [1 :: Int ..] (resultStops result))
     outputLines
+      | T.null (resultOutput result) && programNeverRan = []
       | T.null (resultOutput result) = ["Program output: none", ""]
       | otherwise = "Program output:" : map (indent "  ") (textLines (resultOutput result)) ++ [""]
+    -- A failed session without a stop: do not say "none" about a program
+    -- that did not start.
+    programNeverRan = null (resultStops result) && failed (resultEnd result)
+    failed (EndLoadFailed _) = True
+    failed (EndFailed _) = True
+    failed _ = False
     endLines = renderEnd (length (resultStops result)) (resultEnd result)
     noteLines
       | any hasUnevaluated (resultStops result) =

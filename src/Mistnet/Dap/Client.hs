@@ -19,6 +19,7 @@ module Mistnet.Dap.Client
   , nextEvent
   , outputSoFar
   , describeClientError
+  , cradleErrorOutput
   ) where
 
 import Control.Concurrent
@@ -35,14 +36,15 @@ import Control.Concurrent
   )
 import Control.Concurrent.STM
 import Control.Exception (IOException, SomeException, catch, onException, try)
-import Control.Monad (forM_, when)
+import Control.Monad (forM_, guard, when)
 import Data.Aeson (Value, eitherDecodeStrict, encode, object, (.=))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
+import Data.List (isPrefixOf)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
@@ -97,6 +99,27 @@ describeClientError (TimedOut what) = what
 describeClientError (Closed why) = why
 describeClientError Ended = "the debug session ended"
 describeClientError (Failed command message) = "hdb could not do " <> command <> ": " <> message
+
+-- | hdb reports a failed load of the project (for example a @cabal@ error)
+-- as the text of a Haskell record:
+-- @CradleError {..., cradleErrorStderr = [...], ...}@. Return the output of
+-- the failed command as lines of text. Leave out the entries that only
+-- repeat the command and its environment. The result is 'Nothing' when the
+-- message is not such a record, or when it has no other output.
+cradleErrorOutput :: Text -> Maybe Text
+cradleErrorOutput message = do
+  guard ("CradleError" `T.isPrefixOf` message)
+  let (_, afterMarker) = T.breakOn marker message
+  guard (not (T.null afterMarker))
+  (entries, _) <- listToMaybe (reads (T.unpack (T.drop (T.length marker) afterMarker)) :: [([String], String)])
+  let output = T.strip (T.unlines (concatMap (T.lines . T.pack) (filter keep entries)))
+  guard (not (T.null output))
+  Just output
+  where
+    marker = "cradleErrorStderr = "
+    keep entry =
+      not (any (`isPrefixOf` entry) ["Failed to run ", "Failed command: "])
+        && entry /= "Process Environment:"
 
 -- | Connect to hdb on 127.0.0.1, and write every DAP message to the trace
 -- file, if one is given.

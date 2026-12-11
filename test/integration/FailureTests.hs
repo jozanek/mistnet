@@ -27,6 +27,18 @@ failureTests =
           "app/Main.hs:4:18: error:" `T.isInfixOf` text && "No instance for" `T.isInfixOf` text
         assertBool ("color codes in:\n" ++ T.unpack text) (not ("\ESC" `T.isInfixOf` text))
         assertBool ("the list of GHC flags in:\n" ++ T.unpack text) (not ("libdir:" `T.isInfixOf` text))
+    , testCase "a project that cabal cannot load" $ do
+        result <- snapshot "nodep" id
+        let text = renderSnapshot result
+        case resultEnd result of
+          EndLoadFailed _ -> pure ()
+          other -> assertFailure ("expected a load failure, got " ++ show other)
+        assertBool ("no cabal error in:\n" ++ T.unpack text) $
+          "unknown package: no-such-package-xyz" `T.isInfixOf` text
+        assertBool ("hdb's record in:\n" ++ T.unpack text) $
+          not ("CradleError" `T.isInfixOf` text) && not ("cradleErrorStderr" `T.isInfixOf` text)
+        assertBool ("the command line in:\n" ++ T.unpack text) (not ("Failed command:" `T.isInfixOf` text))
+        assertBool ("a line about the program in:\n" ++ T.unpack text) (not ("Program output" `T.isInfixOf` text))
     , testCase "no stop within the stop timeout" $ do
         start <- getMonotonicTime
         result <- snapshot "idle" (\r -> r {requestStopTimeout = 3})
@@ -41,9 +53,13 @@ failureTests =
         resultEnd result @?= EndFailed "cannot find hdb at /nonexistent/hdb"
     , testCase "the entry file does not exist" $ do
         result <- snapshot "counter" (\r -> r {requestEntryFile = "app/Missing.hs"})
+        -- cabal reports the missing file, so this is a failed load.
         case resultEnd result of
           EndFailed _ -> pure ()
+          EndLoadFailed _ -> pure ()
           other -> assertFailure ("expected a failure, got " ++ show other)
+        let text = renderSnapshot result
+        assertBool ("the missing file is not in:\n" ++ T.unpack text) ("app/Missing.hs" `T.isInfixOf` text)
     ]
 
 snapshot :: FilePath -> (SnapshotRequest -> SnapshotRequest) -> IO SnapshotResult

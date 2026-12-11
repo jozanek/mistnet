@@ -62,6 +62,7 @@ test-suite unit
   hs-source-dirs:   test/unit
   main-is:          Main.hs
   other-modules:    FramingTests
+                    HdbErrorTests
                     MessageTests
                     OptionsTests
                     RenderTests

@@ -26,6 +26,12 @@ renderTests =
         endLine (EndTimeout 60)
           @?= "End: the program did not stop or finish within 60 s. mistnet ended the session."
         endLine (EndFailed "cannot find hdb on PATH") @?= "End: mistnet failed: cannot find hdb on PATH"
+    , testCase "a failed load has no line about the program output" $
+        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (EndLoadFailed "Error: x\nsecond line"))
+          @?= "End: hdb could not load the project. Its output:\n  Error: x\n  second line\n"
+    , testCase "a program that ran without output says so" $
+        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (EndFinished Nothing))
+          @?= "Program output: none\n\nEnd: the program finished.\n"
     ]
   where
     endLine end = last (T.lines (renderSnapshot sample {resultStops = [], resultEnd = end}))
