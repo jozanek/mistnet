@@ -158,7 +158,9 @@ tab of this repository. Do not open a public issue for it.
 - The program cannot read stdin.
 - macOS and Linux only. mistnet uses the `unix` package to stop hdb, and the
   `ps` command if hdb ignores SIGTERM.
-- hdb sends no exit code. So a program that crashes ends with "the program
+- mistnet does not show the exit code of the program. hdb 0.15.0.0 sends it
+  in an `exited` event just after the `terminated` event, and mistnet stops
+  at `terminated`. So a program that crashes ends with "the program
   finished". The crash text is in the program output.
 
 ## Repository
