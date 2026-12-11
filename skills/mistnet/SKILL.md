@@ -41,6 +41,10 @@ Run it in the project folder, the folder with the `.cabal` file:
 - A value with a constructor shows only its outer constructor: `Just 2`
   shows as `Just`. To see the whole value, evaluate `show EXPR`, for
   example `--eval "show total"`. The type needs a `Show` instance.
+- `show EXPR` fails when the type of the value is a type variable, for
+  example `x :: a`, and the program has not evaluated the value yet. Break in
+  a caller where the type is known, or evaluate an expression with a known
+  type, for example `length xs`.
 - The result also shows the program output so far, and how the session ended,
   for example with a compile error, or with no stop within the timeout.
 
@@ -60,5 +64,13 @@ Find where an uncaught exception comes from:
 
 ## Limits
 
-- Each call runs the program from the start.
+- Each call runs the program from the start, and loads the whole project
+  again. A small project takes 2 to 4 seconds. A large one takes longer, and
+  the first load can take more than a minute.
+- Breakpoints work only in modules of the project. To stop inside a library,
+  the source of the library must be a package of the project.
+- For a package outside the project folder, write the path of the breakpoint
+  with `..`, for example `../lib/src/Lib.hs:5`.
+- A project cannot load when a test suite or benchmark has
+  `build-tool-depends` on an executable of the same project.
 - The program cannot read stdin.

@@ -1,5 +1,12 @@
 # Changelog for mistnet
 
+## Unreleased
+
+- The skill file and the MCP tool description list more limits: the load
+  time, breakpoints only in project modules, the `..` path for a package
+  outside the project folder, `build-tool-depends` on an own executable, and
+  `show` for a value of a type variable. They give the same facts.
+
 ## 0.1.0.0 (2026-12-11)
 
 First release. It works with hdb 0.15.0.0 and GHC 9.14.1 only.
