@@ -1,4 +1,4 @@
-cabal-version:      3.0
+cabal-version:      3.8
 name:               mistnet
 version:            0.1.0.0
 synopsis:           Let an agent debug a Haskell program through hdb
@@ -8,11 +8,25 @@ description:
   core and print the same text.
 license:            0BSD
 license-file:       LICENSE
+maintainer:         https://github.com/jozanek/mistnet/issues
+homepage:           https://github.com/jozanek/mistnet
+bug-reports:        https://github.com/jozanek/mistnet/issues
 category:           Development, Debug
 build-type:         Simple
 extra-doc-files:    README.md
                     CHANGELOG.md
+                    docs/DESIGN.md
+                    skills/mistnet/SKILL.md
+extra-source-files: test/unit/golden/*.txt
+                    test/integration/golden/*.txt
+                    test/integration/programs/**/*.cabal
+                    test/integration/programs/**/*.hs
+                    test/integration/programs/**/cabal.project
 tested-with:        GHC == 9.14.1
+
+source-repository head
+  type:     git
+  location: https://github.com/jozanek/mistnet.git
 
 common shared
   default-language: GHC2021
@@ -33,20 +47,20 @@ library
                     Mistnet.Signals
                     Mistnet.Snapshot
   build-depends:    base ^>=4.22,
-                    aeson,
-                    bytestring,
-                    containers,
-                    directory,
-                    filepath,
-                    mcp-server,
-                    network,
-                    optparse-applicative,
-                    process,
-                    stm,
-                    temporary,
-                    text,
-                    transformers,
-                    unix
+                    aeson ^>=2.3,
+                    bytestring ^>=0.12,
+                    containers ^>=0.8,
+                    directory ^>=1.3,
+                    filepath ^>=1.5,
+                    mcp-server ^>=0.3,
+                    network ^>=3.2,
+                    optparse-applicative ^>=0.19,
+                    process ^>=1.6,
+                    stm ^>=2.5,
+                    temporary ^>=1.3,
+                    text ^>=2.1,
+                    transformers ^>=0.6,
+                    unix ^>=2.8
 
 executable mistnet
   import:           shared
