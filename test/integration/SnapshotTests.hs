@@ -2,14 +2,15 @@
 
 -- | Run snapshots on the small programs in test/integration/programs, and
 -- compare the text with golden files. The program @outside@ uses the
--- package @outside-lib@, which is outside its project folder.
+-- package @outside-lib@, which is outside its project folder. Its tests
+-- compare results, because the text has an absolute path.
 module SnapshotTests (snapshotTests) where
 
 import Data.ByteString.Lazy qualified as BL
 import Data.Text.Encoding qualified as TE
 import Mistnet.Render (renderSnapshot)
 import Mistnet.Snapshot
-import System.Directory (makeAbsolute)
+import System.Directory (copyFile, createDirectoryIfMissing, makeAbsolute)
 import System.FilePath ((</>))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.Golden (goldenVsString)
@@ -44,8 +45,6 @@ snapshotTests =
         r {requestBreakpoints = [breakpointAt "app/Main.hs" 7], requestExpressions = ["x", "1 + 1"]}
     , golden "crash-uncaught-stop" "crash" $ \r -> r {requestExceptionStops = UncaughtExceptions}
     , golden "crash-no-stop" "crash" id
-    , golden "outside-library" "outside" $ \r ->
-        r {requestBreakpoints = [breakpointAt "../outside-lib/src/Lib.hs" 4], requestExpressions = ["n"]}
     , testCase "an absolute path outside the project folder works like the path with .." $ do
         root <- makeAbsolute ("test/integration/programs" </> "outside")
         lib <- makeAbsolute ("test/integration/programs" </> "outside-lib/src/Lib.hs")
@@ -60,6 +59,24 @@ snapshotTests =
         map statusVerified (resultBreakpoints absolute) @?= [True]
         resultStops absolute @?= resultStops relative
         resultEnd absolute @?= resultEnd relative
+    , testCase "an absolute path works when cabal.project names the package by its absolute path" $ do
+        programs <- makeAbsolute "test/integration/programs"
+        -- cabal.project needs the absolute path of this checkout, so the
+        -- test writes the project. The folder is the same in each run:
+        -- hie-bios keeps a cache for each project path.
+        root <- makeAbsolute "dist-newstyle/test-programs/outside-absolute"
+        createDirectoryIfMissing True (root </> "app")
+        copyFile (programs </> "outside/outside.cabal") (root </> "outside.cabal")
+        copyFile (programs </> "outside/app/Main.hs") (root </> "app/Main.hs")
+        writeFile
+          (root </> "cabal.project")
+          ("packages: . " ++ (programs </> "outside-lib") ++ "\nwith-compiler: ghc-9.14.1\n")
+        result <-
+          runSnapshot
+            (defaultRequest root "app/Main.hs")
+              { requestBreakpoints = [breakpointAt (programs </> "outside-lib/src/Lib.hs") 4]
+              }
+        map statusVerified (resultBreakpoints result) @?= [True]
     ]
 
 golden :: String -> FilePath -> (SnapshotRequest -> SnapshotRequest) -> TestTree

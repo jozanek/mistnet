@@ -48,8 +48,7 @@ Note: _ is a value that the program has not evaluated yet. Ask for an expression
 ```
 
 - A breakpoint has the form `FILE:LINE [skip N] [if CONDITION]`. FILE is
-  relative to the project folder, or an absolute path. Both forms work for
-  a package outside the project folder, for example `../lib/src/Lib.hs:5`.
+  relative to the project folder, or an absolute path.
 - `--break-on-error` stops at an uncaught exception. `--break-on-exception`
   stops at every exception.
 - `mistnet snapshot --help` lists all flags.
@@ -150,6 +149,11 @@ tab of this repository. Do not open a public issue for it.
 - Breakpoints work only in modules of the project. To stop inside a
   library, the source of the library must be a package of the project (a
   line in `cabal.project`).
+- For a package outside the project folder, use the absolute path of the
+  file, or the path with `..` as `cabal.project` writes it, for example
+  `../lib/src/Lib.hs:5`. Another form of the path is not verified, because
+  hdb compares paths as text
+  ([hdb issue #422](https://github.com/well-typed/haskell-debugger/issues/422)).
 - A project cannot load when a test suite or benchmark has
   `build-tool-depends` on an executable of the same project. hdb loads all
   components in one REPL, and cabal cannot build that executable.

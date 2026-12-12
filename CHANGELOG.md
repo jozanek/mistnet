@@ -9,7 +9,11 @@
 - When cabal cannot load the project, mistnet prints the cabal output as
   lines. Before, it printed hdb's `CradleError` record on one line.
 - A breakpoint in a package outside the project folder also works with an
-  absolute path. Before, only the path with `..` worked.
+  absolute path. Before, only the path with `..` worked. mistnet sends the
+  path as written first. If hdb does not verify it, mistnet tries the path
+  through the project folder.
+- When hdb does not verify a breakpoint in a file outside the project
+  folder, the text says that hdb may know the file by another path.
 
 ## 0.1.0.0 (2026-12-11)
 

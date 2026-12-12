@@ -17,7 +17,7 @@ Run it in the project folder, the folder with the `.cabal` file:
     mistnet snapshot --break "src/Report.hs:40" --eval "total"
 
 - `--break SPEC`: a breakpoint, in the form `FILE:LINE [skip N] [if CONDITION]`.
-  - FILE is relative to the project folder.
+  - FILE is relative to the project folder, or an absolute path.
   - `skip N` skips the first N hits.
   - CONDITION is a Haskell expression. The program stops only when it is True.
   - Repeat `--break` for more breakpoints.
@@ -69,8 +69,9 @@ Find where an uncaught exception comes from:
   the first load can take more than a minute.
 - Breakpoints work only in modules of the project. To stop inside a library,
   the source of the library must be a package of the project.
-- For a package outside the project folder, write the path of the breakpoint
-  with `..`, for example `../lib/src/Lib.hs:5`.
+- For a package outside the project folder, use the absolute path of the
+  file, or the path with `..` as `cabal.project` writes it, for example
+  `../lib/src/Lib.hs:5`.
 - A project cannot load when a test suite or benchmark has
   `build-tool-depends` on an executable of the same project.
 - The program cannot read stdin.

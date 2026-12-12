@@ -14,7 +14,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Mistnet.Snapshot
-import System.FilePath (addTrailingPathSeparator)
+import System.FilePath (addTrailingPathSeparator, isAbsolute)
 
 renderSnapshot :: SnapshotResult -> Text
 renderSnapshot result =
@@ -23,7 +23,8 @@ renderSnapshot result =
     relative = T.replace (T.pack (addTrailingPathSeparator (resultProjectRoot result))) ""
     breakpointLines
       | null (resultBreakpoints result) = []
-      | otherwise = "Breakpoints:" : map statusLine' (resultBreakpoints result) ++ [""]
+      | otherwise =
+          "Breakpoints:" : map (statusLine' (resultProjectRoot result)) (resultBreakpoints result) ++ [""]
     stopLines = concat (zipWith renderStop [1 :: Int ..] (resultStops result))
     outputLines
       | T.null (resultOutput result) && programNeverRan = []
@@ -51,8 +52,8 @@ renderBreakpointSpec spec =
     <> maybe "" ((" skip " <>) . tshow) (breakpointSkip spec)
     <> maybe "" (" if " <>) (breakpointCondition spec)
 
-statusLine' :: BreakpointStatus -> Text
-statusLine' status = "  " <> renderBreakpointSpec (statusSpec status) <> "  " <> describe
+statusLine' :: FilePath -> BreakpointStatus -> Text
+statusLine' root status = "  " <> renderBreakpointSpec (statusSpec status) <> "  " <> describe
   where
     describe
       | statusVerified status
@@ -60,7 +61,20 @@ statusLine' status = "  " <> renderBreakpointSpec (statusSpec status) <> "  " <>
       , line /= breakpointLine (statusSpec status) =
           "verified, hdb moved it to line " <> tshow line
       | statusVerified status = "verified"
-      | otherwise = "not verified: " <> fromMaybe "hdb cannot stop at this line" (statusMessage status)
+      | otherwise =
+          "not verified: " <> fromMaybe ("hdb cannot stop at this line" <> otherPath) (statusMessage status)
+    file = breakpointFile (statusSpec status)
+    -- hdb gives the same answer for a line without code and for a file that
+    -- it knows by another path (hdb issue #422). This happens only for a
+    -- file outside the project folder.
+    otherPath
+      | not (outsideProject root file) = ""
+      | isAbsolute file =
+          ", or hdb knows this file by another path. The file is outside the project folder:"
+            <> " write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
+      | otherwise =
+          ", or hdb knows this file by another path. The file is outside the project folder:"
+            <> " try its absolute path"
 
 renderStop :: Int -> Stop -> [Text]
 renderStop n stop =

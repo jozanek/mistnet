@@ -23,7 +23,10 @@ module Mistnet.Snapshot
 
     -- * Running
   , runSnapshot
-  , breakpointPath
+
+    -- * Breakpoint paths
+  , outsideProject
+  , pathThroughProject
   ) where
 
 import Control.Exception (bracket, finally)
@@ -31,9 +34,9 @@ import Control.Monad (forM, void)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.Aeson (Value (Null), object, (.=))
 import Data.Either (fromRight, lefts)
-import Data.List (isPrefixOf, sortOn)
+import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (listToMaybe)
+import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
@@ -229,22 +232,32 @@ dap toEnd action = ExceptT (either (Left . toEnd) Right <$> action)
 
 setBreakpoints :: Client -> SnapshotRequest -> ExceptT End IO [BreakpointStatus]
 setBreakpoints client req = do
-  let indexed = zip [0 :: Int ..] (requestBreakpoints req)
+  let root = requestProjectRoot req
+      indexed = zip [0 :: Int ..] (requestBreakpoints req)
       byFile =
         Map.toList (Map.fromListWith (flip (++)) [(breakpointFile spec, [(i, spec)]) | (i, spec) <- indexed])
   answers <- forM byFile $ \(file, entries) -> do
-    body <-
-      dap setUpEnd
-        $ request client 30 "setBreakpoints"
-        $ setBreakpointsArguments (requestProjectRoot req) file (map snd entries)
-    replies <-
-      either
-        (throwE . EndFailed . ("cannot read the reply to setBreakpoints: " <>) . T.pack)
-        pure
-        (fieldOf "breakpoints" body)
+    let send path = do
+          body <-
+            dap setUpEnd
+              $ request client 30 "setBreakpoints"
+              $ setBreakpointsArguments path (map snd entries)
+          either
+            (throwE . EndFailed . ("cannot read the reply to setBreakpoints: " <>) . T.pack)
+            pure
+            (fieldOf "breakpoints" body)
+    first <- send (root </> file)
+    -- hdb compares paths as text (hdb issue #422). If it does not know the
+    -- path as the user wrote it, try the other form of the same path.
+    replies <- case pathThroughProject root file of
+      Just other | not (anyVerified first) -> do
+        second <- send other
+        pure (if anyVerified second then second else first)
+      _ -> pure first
     pure (zipWith status entries (map Just replies ++ repeat Nothing))
   pure (map snd (sortOn fst (concat answers)))
   where
+    anyVerified = any breakpointResultVerified
     status (i, spec) (Just (BreakpointResult verified line message)) =
       (i, BreakpointStatus spec verified line message)
     status (i, spec) Nothing =
@@ -398,10 +411,10 @@ exceptionFilters NoExceptionStops = []
 exceptionFilters UncaughtExceptions = ["break-on-error"]
 exceptionFilters AllExceptions = ["break-on-exception"]
 
-setBreakpointsArguments :: FilePath -> FilePath -> [BreakpointSpec] -> Value
-setBreakpointsArguments root file specs =
+setBreakpointsArguments :: FilePath -> [BreakpointSpec] -> Value
+setBreakpointsArguments path specs =
   object
-    [ "source" .= object ["name" .= takeFileName file, "path" .= breakpointPath root file]
+    [ "source" .= object ["name" .= takeFileName path, "path" .= path]
     , "breakpoints" .= map breakpoint specs
     , "sourceModified" .= False
     ]
@@ -412,17 +425,23 @@ setBreakpointsArguments root file specs =
           ++ ["condition" .= condition | Just condition <- [breakpointCondition spec]]
           ++ ["hitCondition" .= tshow skip | Just skip <- [breakpointSkip spec]]
 
--- | The path of a breakpoint file, in the form that hdb knows. hdb compares
--- paths as text (hdb issue #422). It knows a module of a package outside
--- the project folder by a path through the project folder, for example
--- @PROJECT/../lib/src/Lib.hs@. So an absolute path outside the project
--- folder gets this form. Other paths are relative to the project folder,
--- or absolute paths inside it.
-breakpointPath :: FilePath -> FilePath -> FilePath
-breakpointPath root file
-  | isAbsolute file && not (rootParts `isPrefixOf` fileParts) =
-      root </> joinPath (replicate (length rootRest) ".." ++ fileRest)
-  | otherwise = root </> file
+-- | Is the file of a breakpoint outside the project folder? The check
+-- compares whole folder names, so @/w/project2@ is outside @/w/proj@.
+outsideProject :: FilePath -> FilePath -> Bool
+outsideProject root file
+  | isAbsolute file = isJust (pathThroughProject root file)
+  | otherwise = take 1 (splitDirectories (normalise file)) == [".."]
+
+-- | For an absolute path outside the project folder: the same file as a
+-- path through the project folder, for example @PROJECT/../lib/src/Lib.hs@.
+-- hdb knows a module by this form when @cabal.project@ names its package as
+-- @../lib@. hdb compares paths as text (hdb issue #422), so mistnet tries
+-- this form when hdb does not know the path as the user wrote it.
+pathThroughProject :: FilePath -> FilePath -> Maybe FilePath
+pathThroughProject root file
+  | isAbsolute file && not (null rootRest) =
+      Just (root </> joinPath (replicate (length rootRest) ".." ++ fileRest))
+  | otherwise = Nothing
   where
     rootParts = splitDirectories (normalise root)
     fileParts = splitDirectories (normalise file)

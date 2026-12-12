@@ -35,10 +35,11 @@ same core and print the same text. All text output is in
    or no filter. hdb answers only when it has loaded the project, so this
    request gets the load timeout.
 6. `setBreakpoints`, one request for each file. A condition is the DAP
-   `condition`. "Skip N hits" is the DAP `hitCondition` "N". hdb compares
-   the file paths as text. It knows a module of a package outside the
-   project folder as `PROJECT/../lib/...`. So mistnet sends an absolute
-   path outside the project folder in this form.
+   `condition`. "Skip N hits" is the DAP `hitCondition` "N". mistnet sends
+   the path as the user wrote it. If hdb verifies no breakpoint of the
+   file, and the path is absolute and outside the project folder, mistnet
+   sends the request a second time with the path `PROJECT/../lib/...`
+   (see "A second path for a breakpoint").
 7. `configurationDone`.
 8. Wait for `stopped`, `exited` or `terminated` within the stop timeout.
    Other events do not extend it. At each stop:
@@ -107,6 +108,17 @@ CONDITION]`.
   out hdb's long list of GHC flags.
 - **Relative paths.** The text shows paths inside the project folder
   relative to it, everywhere, also in the program output.
+- **A second path for a breakpoint.** hdb 0.15.0.0 compares the path of a
+  breakpoint with the paths of the modules as text (hdb issue #422). It
+  knows a module by the path that the project gives it. For a package that
+  `cabal.project` names as `../lib`, this is `PROJECT/../lib/...`. For a
+  package that `cabal.project` names by an absolute path, it is the
+  absolute path. mistnet cannot ask hdb which form it knows. So it sends
+  the path as the user wrote it first, and the path through the project
+  folder only when hdb verifies nothing. When both fail for a file outside
+  the project folder, the text says that hdb may know the file by another
+  path. hdb pull request #424 compares the real paths. When mistnet needs
+  an hdb release with this change, the second request and the hint can go.
 - **Signals.** On SIGTERM, a GHC program ends at once, and no cleanup code
   runs. On SIGINT, GHC throws `UserInterrupt` to the main thread only, but
   the MCP server runs each tool call in its own thread. In both cases hdb
