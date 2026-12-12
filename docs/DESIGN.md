@@ -35,7 +35,10 @@ same core and print the same text. All text output is in
    or no filter. hdb answers only when it has loaded the project, so this
    request gets the load timeout.
 6. `setBreakpoints`, one request for each file. A condition is the DAP
-   `condition`. "Skip N hits" is the DAP `hitCondition` "N".
+   `condition`. "Skip N hits" is the DAP `hitCondition` "N". hdb compares
+   the file paths as text. It knows a module of a package outside the
+   project folder as `PROJECT/../lib/...`. So mistnet sends an absolute
+   path outside the project folder in this form.
 7. `configurationDone`.
 8. Wait for `stopped`, `exited` or `terminated` within the stop timeout.
    Other events do not extend it. At each stop:

@@ -1,0 +1,10 @@
+cabal-version:      3.0
+name:               outside-lib
+version:            0.1.0.0
+build-type:         Simple
+
+library
+    exposed-modules:  Lib
+    hs-source-dirs:   src
+    build-depends:    base
+    default-language: GHC2021

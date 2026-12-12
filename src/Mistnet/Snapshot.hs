@@ -23,6 +23,7 @@ module Mistnet.Snapshot
 
     -- * Running
   , runSnapshot
+  , breakpointPath
   ) where
 
 import Control.Exception (bracket, finally)
@@ -30,7 +31,7 @@ import Control.Monad (forM, void)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.Aeson (Value (Null), object, (.=))
 import Data.Either (fromRight, lefts)
-import Data.List (sortOn)
+import Data.List (isPrefixOf, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
@@ -40,7 +41,7 @@ import Mistnet.Dap.Client
 import Mistnet.Dap.Message
 import Mistnet.Hdb
 import Mistnet.Signals (stopOnSignal)
-import System.FilePath (takeFileName, (</>))
+import System.FilePath (isAbsolute, joinPath, normalise, splitDirectories, takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 
 data SnapshotRequest = SnapshotRequest
@@ -64,7 +65,7 @@ data SnapshotRequest = SnapshotRequest
 
 data BreakpointSpec = BreakpointSpec
   { breakpointFile :: FilePath
-  -- ^ Relative to the project folder.
+  -- ^ Relative to the project folder, or absolute.
   , breakpointLine :: Int
   , breakpointCondition :: Maybe Text
   -- ^ Stop only when this Haskell expression is 'True'.
@@ -400,7 +401,7 @@ exceptionFilters AllExceptions = ["break-on-exception"]
 setBreakpointsArguments :: FilePath -> FilePath -> [BreakpointSpec] -> Value
 setBreakpointsArguments root file specs =
   object
-    [ "source" .= object ["name" .= takeFileName file, "path" .= (root </> file)]
+    [ "source" .= object ["name" .= takeFileName file, "path" .= breakpointPath root file]
     , "breakpoints" .= map breakpoint specs
     , "sourceModified" .= False
     ]
@@ -410,6 +411,24 @@ setBreakpointsArguments root file specs =
         ["line" .= breakpointLine spec]
           ++ ["condition" .= condition | Just condition <- [breakpointCondition spec]]
           ++ ["hitCondition" .= tshow skip | Just skip <- [breakpointSkip spec]]
+
+-- | The path of a breakpoint file, in the form that hdb knows. hdb compares
+-- paths as text (hdb issue #422). It knows a module of a package outside
+-- the project folder by a path through the project folder, for example
+-- @PROJECT/../lib/src/Lib.hs@. So an absolute path outside the project
+-- folder gets this form. Other paths are relative to the project folder,
+-- or absolute paths inside it.
+breakpointPath :: FilePath -> FilePath -> FilePath
+breakpointPath root file
+  | isAbsolute file && not (rootParts `isPrefixOf` fileParts) =
+      root </> joinPath (replicate (length rootRest) ".." ++ fileRest)
+  | otherwise = root </> file
+  where
+    rootParts = splitDirectories (normalise root)
+    fileParts = splitDirectories (normalise file)
+    common = length (takeWhile id (zipWith (==) rootParts fileParts))
+    rootRest = drop common rootParts
+    fileRest = drop common fileParts
 
 tshow :: Show a => a -> Text
 tshow = T.pack . show
