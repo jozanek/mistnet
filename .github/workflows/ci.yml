@@ -21,7 +21,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up GHC 9.14.1 and cabal
         id: setup
@@ -31,7 +31,7 @@ jobs:
           cabal-version: 'latest'
 
       - name: Cache the cabal store
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ steps.setup.outputs.cabal-store }}
           key: ${{ runner.os }}-ghc-9.14.1-${{ hashFiles('cabal.project', 'mistnet.cabal') }}
@@ -66,23 +66,42 @@ jobs:
     name: hlint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: haskell-actions/hlint-setup@v2
-        with:
-          version: '3.10'
+      - name: Install HLint 3.10
+        run: |
+          curl --fail --location --silent --show-error \
+            https://github.com/ndmitchell/hlint/releases/download/v3.10/hlint-3.10-x86_64-linux.tar.gz \
+            --output "$RUNNER_TEMP/hlint.tar.gz"
+          tar -xzf "$RUNNER_TEMP/hlint.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/hlint-3.10" >> "$GITHUB_PATH"
 
-      # The programs in test/integration/programs are test data: no hlint.
-      - uses: haskell-actions/hlint-run@v2
-        with:
-          path: '["src/", "app/", "test/unit/", "test/integration/Main.hs", "test/integration/ClientTests.hs", "test/integration/SnapshotTests.hs", "test/integration/FailureTests.hs", "test/integration/CliTests.hs", "test/integration/McpTests.hs", "test/integration/MistnetProcess.hs", "test/integration/SignalTests.hs"]'
-          fail-on: suggestion
+      - name: Run HLint
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/hlint.json"
+          status=0
+          hlint -j --json -- \
+            src/ app/ test/unit/ \
+            test/integration/Main.hs \
+            test/integration/ClientTests.hs \
+            test/integration/SnapshotTests.hs \
+            test/integration/FailureTests.hs \
+            test/integration/CliTests.hs \
+            test/integration/McpTests.hs \
+            test/integration/MistnetProcess.hs \
+            test/integration/SignalTests.hs \
+            > "$output" || status=$?
+          jq -r '.[] | "\(.file):\(.startLine):\(.startColumn): \(.severity): \(.hint)\nFound: \(.from)\nPerhaps: \(.to // "")"' "$output"
+          if [ "$status" -ne 0 ] || jq -e 'any(.[]; .severity != "Ignore")' "$output" >/dev/null; then
+            exit 1
+          fi
 
   fourmolu:
     name: fourmolu
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The same version as the local checks. The settings are in
       # fourmolu.yaml. The line numbers in the test programs matter, so
