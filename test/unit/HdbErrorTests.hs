@@ -32,15 +32,17 @@ hdbErrorTests =
         cradleErrorOutput "CradleError {cradleErrorExitCode = ExitFailure 1}" @?= Nothing
     ]
 
--- | The text of hdb's record, with the given list as @cradleErrorStderr@.
+-- | The text of hdb's record, with the given list as @cradleErrorStderr@,
+-- and the line that hdb adds after the record.
 cradleError :: Text -> Text
 cradleError stderrList =
   "CradleError {cradleErrorDependencies = [\"nodep.cabal\"], cradleErrorExitCode = ExitFailure 1, cradleErrorStderr = "
     <> stderrList
-    <> ", cradleErrorLoadingFiles = [\"app/Main.hs\"]}"
+    <> ", cradleErrorLoadingFiles = [\"app/Main.hs\"]}\nFailed to get compiler options using hie-bios cradle"
 
 -- | A Haskell list of strings, in the form of @show@. It has a quote and
--- new lines inside the strings.
+-- new lines inside the strings, and one variable after the environment
+-- header.
 sampleStderr :: Text
 sampleStderr =
   T.concat
@@ -49,5 +51,6 @@ sampleStderr =
     , "\"Resolving dependencies...\\n\","
     , "\"Error: [Cabal-7107]\\nCould not resolve dependencies:\\n[__1] unknown package: no-such-package-xyz (dependency of nodep)\\n\","
     , "\"\","
-    , "\"Process Environment:\"]"
+    , "\"Process Environment:\","
+    , "\"HIE_BIOS_OUTPUT: /x/out\"]"
     ]

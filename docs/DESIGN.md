@@ -102,6 +102,12 @@ CONDITION]`.
   `stderr` are program output. Other output events are hdb's messages.
   mistnet shows them only when the project does not load, and it leaves
   out hdb's long list of GHC flags.
+- **A failed cabal load.** When cabal cannot load the project, hdb sends
+  no output events. It answers the `launch` request with an error. The
+  message is the text of a `CradleError` record of hie-bios. mistnet shows
+  the entries of its `cradleErrorStderr` list as lines, without the
+  entries that repeat the command and its environment. If the message has
+  another form, mistnet shows it as it is, after "mistnet failed".
 - **Relative paths.** The text shows paths inside the project folder
   relative to it, everywhere, also in the program output.
 - **Signals.** On SIGTERM, a GHC program ends at once, and no cleanup code

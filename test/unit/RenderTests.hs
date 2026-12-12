@@ -29,6 +29,9 @@ renderTests =
     , testCase "a failed load has no line about the program output" $
         renderSnapshot (SnapshotResult "/work/demo" [] [] "" (EndLoadFailed "Error: x\nsecond line"))
           @?= "End: hdb could not load the project. Its output:\n  Error: x\n  second line\n"
+    , testCase "a failed session without a stop has no line about the program output" $
+        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (EndFailed "cannot find hdb on PATH"))
+          @?= "End: mistnet failed: cannot find hdb on PATH\n"
     , testCase "a program that ran without output says so" $
         renderSnapshot (SnapshotResult "/work/demo" [] [] "" (EndFinished Nothing))
           @?= "Program output: none\n\nEnd: the program finished.\n"

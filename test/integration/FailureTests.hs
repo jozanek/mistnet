@@ -55,11 +55,11 @@ failureTests =
         result <- snapshot "counter" (\r -> r {requestEntryFile = "app/Missing.hs"})
         -- cabal reports the missing file, so this is a failed load.
         case resultEnd result of
-          EndFailed _ -> pure ()
           EndLoadFailed _ -> pure ()
-          other -> assertFailure ("expected a failure, got " ++ show other)
+          other -> assertFailure ("expected a load failure, got " ++ show other)
         let text = renderSnapshot result
         assertBool ("the missing file is not in:\n" ++ T.unpack text) ("app/Missing.hs" `T.isInfixOf` text)
+        assertBool ("hdb's record in:\n" ++ T.unpack text) (not ("CradleError" `T.isInfixOf` text))
     ]
 
 snapshot :: FilePath -> (SnapshotRequest -> SnapshotRequest) -> IO SnapshotResult
