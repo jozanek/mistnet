@@ -87,6 +87,10 @@ CONDITION]`.
   `all`), `expressions`, `stops` and `timeout`. The settings for the
   operator (`--hdb`, `--load-timeout`, `--trace`) exist only in the CLI.
   The MCP server takes hdb from PATH and uses the default load timeout.
+  An argument of the wrong type gives a tool error (`isError: true`), not
+  a JSON-RPC error, as MCP 2025-11-25 asks. Then the agent sees the
+  message and can correct the call. The message names the type that the
+  input schema expects.
 - **Same help:** the tool description has the same facts as the skill file
   for the CLI (`skills/mistnet/SKILL.md`).
 - **Same text:** integration tests run the CLI and the MCP server with the

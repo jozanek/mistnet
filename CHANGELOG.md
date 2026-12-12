@@ -18,6 +18,10 @@
   breakpoint file has a symbolic link or `..`, for example
   `--project /tmp/demo` on macOS. Before, hdb verified no breakpoint
   there.
+- The MCP tool answers an argument of the wrong type with a tool error
+  (`isError: true`), not with a JSON-RPC error. The message says what the
+  input schema expects, for example
+  `the argument stops must be an integer, not [1]`.
 
 ## 0.1.0.0 (2026-12-11)
 
