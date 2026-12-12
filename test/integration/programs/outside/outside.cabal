@@ -1,0 +1,10 @@
+cabal-version:      3.0
+name:               outside
+version:            0.1.0.0
+build-type:         Simple
+
+executable outside
+    main-is:          Main.hs
+    hs-source-dirs:   app
+    build-depends:    base, outside-lib
+    default-language: GHC2021

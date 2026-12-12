@@ -6,6 +6,18 @@
   time, breakpoints only in project modules, the `..` path for a package
   outside the project folder, `build-tool-depends` on an own executable, and
   `show` for a value of a type variable. They give the same facts.
+- When cabal cannot load the project, mistnet prints the cabal output as
+  lines. Before, it printed hdb's `CradleError` record on one line.
+- A breakpoint in a package outside the project folder also works with an
+  absolute path. Before, only the path with `..` worked. mistnet sends the
+  path as written first. If hdb does not verify it, mistnet tries the path
+  through the project folder.
+- When hdb does not verify a breakpoint in a file outside the project
+  folder, the text says that hdb may know the file by another path.
+- Breakpoints also work when the path of the project folder or of a
+  breakpoint file has a symbolic link or `..`, for example
+  `--project /tmp/demo` on macOS. Before, hdb verified no breakpoint
+  there.
 
 ## 0.1.0.0 (2026-12-11)
 

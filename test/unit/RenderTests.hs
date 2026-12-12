@@ -35,9 +35,25 @@ renderTests =
     , testCase "a program that ran without output says so" $
         renderSnapshot (SnapshotResult "/work/demo" [] [] "" (EndFinished Nothing))
           @?= "Program output: none\n\nEnd: the program finished.\n"
+    , testCase "a breakpoint that is not verified, in a file outside the project folder, gets a hint" $ do
+        notVerified "app/Main.hs" @?= "  app/Main.hs:2  not verified: hdb cannot stop at this line"
+        notVerified "../lib/src/Lib.hs"
+          @?= "  ../lib/src/Lib.hs:2  not verified: hdb cannot stop at this line,\
+              \ or hdb knows this file by another path. The file is outside the project folder:\
+              \ try its absolute path"
+        notVerified "/work/lib/src/Lib.hs"
+          @?= "  /work/lib/src/Lib.hs:2  not verified: hdb cannot stop at this line,\
+              \ or hdb knows this file by another path. The file is outside the project folder:\
+              \ write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
     ]
   where
     endLine end = last (T.lines (renderSnapshot sample {resultStops = [], resultEnd = end}))
+    notVerified file =
+      T.lines
+        ( renderSnapshot
+            (SnapshotResult "/work/demo" [BreakpointStatus (breakpointAt file 2) False Nothing Nothing] [] "" (EndFinished Nothing))
+        )
+        !! 1
 
 sample :: SnapshotResult
 sample =

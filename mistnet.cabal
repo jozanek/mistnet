@@ -79,6 +79,7 @@ test-suite unit
                     HdbErrorTests
                     MessageTests
                     OptionsTests
+                    PathTests
                     RenderTests
   build-depends:    base,
                     mistnet,
