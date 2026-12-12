@@ -41,7 +41,6 @@ import Data.Aeson (Value, eitherDecodeStrict, encode, object, (.=))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
-import Data.List (isPrefixOf)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe)
@@ -109,17 +108,18 @@ describeClientError (Failed command message) = "hdb could not do " <> command <>
 cradleErrorOutput :: Text -> Maybe Text
 cradleErrorOutput message = do
   guard ("CradleError" `T.isPrefixOf` message)
+  -- Without the marker, the text after it is empty, and 'reads' finds no list.
   let (_, afterMarker) = T.breakOn marker message
-  guard (not (T.null afterMarker))
   (entries, _) <- listToMaybe (reads (T.unpack (T.drop (T.length marker) afterMarker)) :: [([String], String)])
-  let output = T.strip (T.unlines (concatMap (T.lines . T.pack) (filter keep entries)))
+  let commandOutput = takeWhile (/= environmentHeader) (map T.pack entries)
+      output = T.strip (T.unlines (concatMap T.lines (filter keep commandOutput)))
   guard (not (T.null output))
   Just output
   where
     marker = "cradleErrorStderr = "
-    keep entry =
-      not (any (`isPrefixOf` entry) ["Failed to run ", "Failed command: "])
-        && entry /= "Process Environment:"
+    -- The variables that hie-bios set for the command come after this entry.
+    environmentHeader = "Process Environment:"
+    keep entry = not (any (`T.isPrefixOf` entry) ["Failed to run ", "Failed command: "])
 
 -- | Connect to hdb on 127.0.0.1, and write every DAP message to the trace
 -- file, if one is given.
