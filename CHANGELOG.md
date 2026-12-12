@@ -14,6 +14,10 @@
   through the project folder.
 - When hdb does not verify a breakpoint in a file outside the project
   folder, the text says that hdb may know the file by another path.
+- Breakpoints also work when the path of the project folder or of a
+  breakpoint file has a symbolic link or `..`, for example
+  `--project /tmp/demo` on macOS. Before, hdb verified no breakpoint
+  there.
 
 ## 0.1.0.0 (2026-12-11)
 

@@ -37,9 +37,8 @@ same core and print the same text. All text output is in
 6. `setBreakpoints`, one request for each file. A condition is the DAP
    `condition`. "Skip N hits" is the DAP `hitCondition` "N". mistnet sends
    the path as the user wrote it. If hdb verifies no breakpoint of the
-   file, and the path is absolute and outside the project folder, mistnet
-   sends the request a second time with the path `PROJECT/../lib/...`
-   (see "A second path for a breakpoint").
+   file, and the path is absolute, mistnet sends the request again with
+   other forms of the path (see "More paths for a breakpoint").
 7. `configurationDone`.
 8. Wait for `stopped`, `exited` or `terminated` within the stop timeout.
    Other events do not extend it. At each stop:
@@ -108,17 +107,23 @@ CONDITION]`.
   out hdb's long list of GHC flags.
 - **Relative paths.** The text shows paths inside the project folder
   relative to it, everywhere, also in the program output.
-- **A second path for a breakpoint.** hdb 0.15.0.0 compares the path of a
+- **The real project folder.** hdb names each module by a path that starts
+  with its real current folder. So `runSnapshot` takes the symbolic links
+  and the `..` out of the path of the project folder. Without this, hdb
+  verifies no breakpoint, for example with a project in `/tmp` on macOS.
+- **More paths for a breakpoint.** hdb 0.15.0.0 compares the path of a
   breakpoint with the paths of the modules as text (hdb issue #422). It
   knows a module by the path that the project gives it. For a package that
   `cabal.project` names as `../lib`, this is `PROJECT/../lib/...`. For a
   package that `cabal.project` names by an absolute path, it is the
-  absolute path. mistnet cannot ask hdb which form it knows. So it sends
-  the path as the user wrote it first, and the path through the project
-  folder only when hdb verifies nothing. When both fail for a file outside
-  the project folder, the text says that hdb may know the file by another
-  path. hdb pull request #424 compares the real paths. When mistnet needs
-  an hdb release with this change, the second request and the hint can go.
+  absolute path. mistnet cannot ask hdb which form it knows. So for an
+  absolute path it tries three forms, until hdb verifies a breakpoint: the
+  path as the user wrote it, the real path (without symbolic links and
+  `..`), and the path through the project folder. When all fail for a file
+  outside the project folder, the text says that hdb may know the file by
+  another path. hdb pull request #424 compares the real paths. When
+  mistnet needs an hdb release with this change, the extra requests and
+  the hint can go.
 - **Signals.** On SIGTERM, a GHC program ends at once, and no cleanup code
   runs. On SIGINT, GHC throws `UserInterrupt` to the main thread only, but
   the MCP server runs each tool call in its own thread. In both cases hdb
