@@ -23,16 +23,22 @@ module Mistnet.Snapshot
 
     -- * Running
   , runSnapshot
+
+    -- * Breakpoint paths
+  , outsideProject
+  , breakpointPaths
+  , pathThroughProject
   ) where
 
 import Control.Exception (bracket, finally)
 import Control.Monad (forM, void)
+import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.Aeson (Value (Null), object, (.=))
 import Data.Either (fromRight, lefts)
-import Data.List (sortOn)
+import Data.List (nub, sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (listToMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
@@ -40,7 +46,8 @@ import Mistnet.Dap.Client
 import Mistnet.Dap.Message
 import Mistnet.Hdb
 import Mistnet.Signals (stopOnSignal)
-import System.FilePath (takeFileName, (</>))
+import System.Directory (canonicalizePath)
+import System.FilePath (isAbsolute, joinPath, normalise, splitDirectories, takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 
 data SnapshotRequest = SnapshotRequest
@@ -64,7 +71,7 @@ data SnapshotRequest = SnapshotRequest
 
 data BreakpointSpec = BreakpointSpec
   { breakpointFile :: FilePath
-  -- ^ Relative to the project folder.
+  -- ^ Relative to the project folder, or absolute.
   , breakpointLine :: Int
   , breakpointCondition :: Maybe Text
   -- ^ Stop only when this Haskell expression is 'True'.
@@ -143,19 +150,23 @@ data End
 -- | Run one snapshot. hdb stops at the end, also after an exception or a
 -- signal ('stopOnSignal').
 runSnapshot :: SnapshotRequest -> IO SnapshotResult
-runSnapshot req = stopOnSignal $ do
+runSnapshot given = stopOnSignal $ do
+  -- hdb names each module by a path that starts with its real current
+  -- folder, and it compares paths as text. So take the symbolic links and
+  -- the @..@ out of the project folder.
+  root <- canonicalizePath (requestProjectRoot given)
+  let req = given {requestProjectRoot = root}
+      emptyResult = SnapshotResult root [] [] ""
   found <- findHdb (requestHdb req)
   case found of
     Left problem -> pure (emptyResult (EndFailed problem))
     Right hdb ->
       withSystemTempDirectory "mistnet" $ \tmp ->
-        bracket (startHdb hdb (requestProjectRoot req) (tmp </> "hdb.log")) stopHdb $ \p -> do
+        bracket (startHdb hdb root (tmp </> "hdb.log")) stopHdb $ \p -> do
           connected <- connectClient (requestTraceFile req) (hdbPort p) 30 (hdbRunning p)
           case connected of
             Left problem -> pure (emptyResult (EndFailed problem))
             Right client -> runSession client req `finally` closeClient client
-  where
-    emptyResult = SnapshotResult (requestProjectRoot req) [] [] ""
 
 runSession :: Client -> SnapshotRequest -> IO SnapshotResult
 runSession client req = do
@@ -228,22 +239,34 @@ dap toEnd action = ExceptT (either (Left . toEnd) Right <$> action)
 
 setBreakpoints :: Client -> SnapshotRequest -> ExceptT End IO [BreakpointStatus]
 setBreakpoints client req = do
-  let indexed = zip [0 :: Int ..] (requestBreakpoints req)
+  let root = requestProjectRoot req
+      indexed = zip [0 :: Int ..] (requestBreakpoints req)
       byFile =
         Map.toList (Map.fromListWith (flip (++)) [(breakpointFile spec, [(i, spec)]) | (i, spec) <- indexed])
   answers <- forM byFile $ \(file, entries) -> do
-    body <-
-      dap setUpEnd
-        $ request client 30 "setBreakpoints"
-        $ setBreakpointsArguments (requestProjectRoot req) file (map snd entries)
-    replies <-
-      either
-        (throwE . EndFailed . ("cannot read the reply to setBreakpoints: " <>) . T.pack)
-        pure
-        (fieldOf "breakpoints" body)
+    let send path = do
+          body <-
+            dap setUpEnd
+              $ request client 30 "setBreakpoints"
+              $ setBreakpointsArguments path (map snd entries)
+          either
+            (throwE . EndFailed . ("cannot read the reply to setBreakpoints: " <>) . T.pack)
+            pure
+            (fieldOf "breakpoints" body)
+    paths <- liftIO (breakpointPaths root file)
+    replies <- firstVerified send Nothing paths
     pure (zipWith status entries (map Just replies ++ repeat Nothing))
   pure (map snd (sortOn fst (concat answers)))
   where
+    -- hdb compares paths as text (hdb issue #422). So try each form of the
+    -- path until hdb verifies a breakpoint. Without one, keep the first
+    -- answer.
+    firstVerified _ kept [] = pure (fromMaybe [] kept)
+    firstVerified send kept (path : rest) = do
+      replies <- send path
+      if any breakpointResultVerified replies
+        then pure replies
+        else firstVerified send (Just (fromMaybe replies kept)) rest
     status (i, spec) (Just (BreakpointResult verified line message)) =
       (i, BreakpointStatus spec verified line message)
     status (i, spec) Nothing =
@@ -397,10 +420,10 @@ exceptionFilters NoExceptionStops = []
 exceptionFilters UncaughtExceptions = ["break-on-error"]
 exceptionFilters AllExceptions = ["break-on-exception"]
 
-setBreakpointsArguments :: FilePath -> FilePath -> [BreakpointSpec] -> Value
-setBreakpointsArguments root file specs =
+setBreakpointsArguments :: FilePath -> [BreakpointSpec] -> Value
+setBreakpointsArguments path specs =
   object
-    [ "source" .= object ["name" .= takeFileName file, "path" .= (root </> file)]
+    [ "source" .= object ["name" .= takeFileName path, "path" .= path]
     , "breakpoints" .= map breakpoint specs
     , "sourceModified" .= False
     ]
@@ -410,6 +433,40 @@ setBreakpointsArguments root file specs =
         ["line" .= breakpointLine spec]
           ++ ["condition" .= condition | Just condition <- [breakpointCondition spec]]
           ++ ["hitCondition" .= tshow skip | Just skip <- [breakpointSkip spec]]
+
+-- | Is the file of a breakpoint outside the project folder? The check
+-- compares whole folder names, so @/w/project2@ is outside @/w/proj@.
+outsideProject :: FilePath -> FilePath -> Bool
+outsideProject root file
+  | isAbsolute file = isJust (pathThroughProject root file)
+  | otherwise = take 1 (splitDirectories (normalise file)) == [".."]
+
+-- | The paths that mistnet tries for the file of a breakpoint, in this
+-- order: the path as the user wrote it, the real path (without symbolic
+-- links and @..@), and the path through the project folder
+-- ('pathThroughProject'). A relative path has one form only.
+breakpointPaths :: FilePath -> FilePath -> IO [FilePath]
+breakpointPaths root file
+  | isAbsolute file = do
+      real <- canonicalizePath file
+      pure (nub ([file, real] ++ maybeToList (pathThroughProject root real)))
+  | otherwise = pure [root </> file]
+
+-- | For an absolute path outside the project folder: the same file as a
+-- path through the project folder, for example @PROJECT/../lib/src/Lib.hs@.
+-- hdb knows a module by this form when @cabal.project@ names its package as
+-- @../lib@.
+pathThroughProject :: FilePath -> FilePath -> Maybe FilePath
+pathThroughProject root file
+  | isAbsolute file && not (null rootRest) =
+      Just (root </> joinPath (replicate (length rootRest) ".." ++ fileRest))
+  | otherwise = Nothing
+  where
+    rootParts = splitDirectories (normalise root)
+    fileParts = splitDirectories (normalise file)
+    common = length (takeWhile id (zipWith (==) rootParts fileParts))
+    rootRest = drop common rootParts
+    fileRest = drop common fileParts
 
 tshow :: Show a => a -> Text
 tshow = T.pack . show

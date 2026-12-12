@@ -103,8 +103,8 @@ atLeastOne name _ (Just n)
 
 -- | Read a breakpoint in the form @FILE:LINE [skip N] [if CONDITION]@, for
 -- example @src/Main.hs:12 skip 2 if n > 3@. FILE is relative to the project
--- folder. "skip N" skips the first N hits. CONDITION is a Haskell
--- expression.
+-- folder, or an absolute path. "skip N" skips the first N hits. CONDITION
+-- is a Haskell expression.
 parseBreakpointSpec :: Text -> Either Text BreakpointSpec
 parseBreakpointSpec text = do
   let (location, rest) = T.break isSpace (T.strip text)
