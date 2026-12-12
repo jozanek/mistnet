@@ -134,7 +134,8 @@ data End
     EndStopLimit
   | -- | No stop and no program end within the stop timeout.
     EndTimeout Seconds
-  | -- | hdb could not load the project. The text is hdb's output.
+  | -- | hdb could not load the project. The text is hdb's output, or the
+    -- output of the failed @cabal@ command.
     EndLoadFailed Text
   | EndFailed Text
   deriving (Eq, Show)
@@ -179,8 +180,9 @@ runSession client req = do
           , not (isProgramOutput line)
           , not ("libdir:" `T.isPrefixOf` outputLineText line)
           ]
+      -- Without text, use hdb's output. A cabal error comes with its own text.
       end' = case end of
-        EndLoadFailed _ -> EndLoadFailed hdbOutput
+        EndLoadFailed given | T.null given -> EndLoadFailed hdbOutput
         _ -> end
   pure (SnapshotResult (requestProjectRoot req) statuses stops programOutput end')
   where
@@ -217,6 +219,8 @@ setUp client req = runExceptT $ do
 -- the project.
 setUpEnd :: ClientError -> End
 setUpEnd Ended = EndLoadFailed ""
+setUpEnd (Failed _ message)
+  | Just output <- cradleErrorOutput message = EndLoadFailed output
 setUpEnd err = EndFailed (describeClientError err)
 
 dap :: (ClientError -> End) -> IO (Either ClientError a) -> ExceptT End IO a
