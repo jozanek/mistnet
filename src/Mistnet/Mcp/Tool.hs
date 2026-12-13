@@ -1,10 +1,11 @@
--- | The tool of the MCP server, and its descriptions.
+-- | The tools of the MCP server, and their descriptions.
 --
 -- They are in their own module, because a Template Haskell splice cannot
 -- use names from its own module.
 module Mistnet.Mcp.Tool
   ( Tool (..)
   , ExceptionChoice (..)
+  , StepChoice (..)
   , toolDescriptions
   ) where
 
@@ -14,35 +15,117 @@ import Data.Text (Text)
 data ExceptionChoice = None | Uncaught | All
   deriving (Eq, Show)
 
--- | The one tool, @snapshot@. Its fields are the options of the CLI command
--- @mistnet snapshot@ that an agent uses.
-data Tool = Snapshot
-  { project :: Maybe Text
-  , entry :: Maybe Text
-  , args :: Maybe [Text]
-  , breakpoints :: Maybe [Text]
-  , exceptions :: Maybe ExceptionChoice
-  , expressions :: Maybe [Text]
-  , stops :: Maybe Int
-  , timeout :: Maybe Int
-  }
+-- | How the program goes on from a stop. In JSON: @continue@, @next@ or
+-- @step_in@.
+data StepChoice = Continue | Next | StepIn
   deriving (Eq, Show)
 
--- | The tool description has the same facts as the skill file of the CLI
--- (skills/mistnet/SKILL.md), so that an agent gets the same help through
--- both interfaces.
+-- | The tools. Each constructor is a tool. The fields of @snapshot@ are the
+-- options of the CLI command @mistnet snapshot@ that an agent uses. The
+-- session tools exist only in the MCP server.
+data Tool
+  = Snapshot
+      { project :: Maybe Text
+      , entry :: Maybe Text
+      , args :: Maybe [Text]
+      , breakpoints :: Maybe [Text]
+      , exceptions :: Maybe ExceptionChoice
+      , expressions :: Maybe [Text]
+      , stops :: Maybe Int
+      , timeout :: Maybe Int
+      }
+  | SessionStart
+      { project :: Maybe Text
+      , entry :: Maybe Text
+      , args :: Maybe [Text]
+      , breakpoints :: Maybe [Text]
+      , exceptions :: Maybe ExceptionChoice
+      , expressions :: Maybe [Text]
+      , timeout :: Maybe Int
+      }
+  | SessionStep {action :: StepChoice}
+  | SessionEvaluate {expressions :: Maybe [Text]}
+  | SessionBreakpoints {breakpoints :: Maybe [Text]}
+  | SessionEnd
+  deriving (Eq, Show)
+
+-- | The description of the snapshot tool has the same facts as the skill
+-- file of the CLI (skills/mistnet/SKILL.md), so that an agent gets the same
+-- help through both interfaces. A field has one description in all tools.
 toolDescriptions :: [(String, String)]
 toolDescriptions =
   [ ("Snapshot", snapshotDescription)
+  , ("SessionStart", sessionStartDescription)
+  , ("SessionStep", sessionStepDescription)
+  , ("SessionEvaluate", sessionEvaluateDescription)
+  , ("SessionBreakpoints", sessionBreakpointsDescription)
+  , ("SessionEnd", sessionEndDescription)
   , ("project", "The project folder. The default is the folder where the MCP server runs.")
   , ("entry", "The file with main, relative to the project folder. The default is app/Main.hs, else Main.hs.")
   , ("args", "Arguments for the program.")
   , ("breakpoints", "Breakpoints, each in the form FILE:LINE [skip N] [if CONDITION].")
   , ("exceptions", "Stop at exceptions: none (the default), uncaught, or all.")
-  , ("expressions", "Haskell expressions to evaluate at each stop.")
+  , ("expressions", "Haskell expressions to evaluate.")
   , ("stops", "Stop at most this many times. The default is 1.")
   , ("timeout", "Wait at most this many seconds for each stop. The default is 60.")
+  , ("action", "How the program goes on: continue, next or step_in.")
   ]
+
+sessionStartDescription :: String
+sessionStartDescription =
+  unwords
+    [ "Start a debug session with hdb, the debugger for GHC."
+    , "A session loads the project once. The program stays stopped between calls,"
+    , "so each later call takes less than a second, not a new load of the project."
+    , "This call loads the project, sets the breakpoints, runs the program to its first stop,"
+    , "and returns the stop as the snapshot tool does."
+    , "The fields mean the same as in the snapshot tool. The expressions are evaluated at each stop."
+    , "Then use session_step, session_evaluate, session_breakpoints and session_end."
+    , "\n\nThere is one session at a time: a new session_start ends the open session."
+    , "A session ends after 10 minutes without a call, and when the program finishes."
+    , "The program runs only once in a session: to see an earlier place again, start a new session."
+    ]
+
+sessionStepDescription :: String
+sessionStepDescription =
+  unwords
+    [ "Let the stopped program of the session go on,"
+    , "and return the next stop, or the end of the program."
+    , "\n\naction: \"continue\" runs to the next breakpoint, or to the end."
+    , "\"next\" goes to the next line of the same function: it does not stop inside a function that the line calls."
+    , "\"step_in\" goes to the next place where hdb can stop,"
+    , "also inside an expression or inside a function that the line calls."
+    , "To get out of a function, set a breakpoint in its caller with session_breakpoints, and continue."
+    , "\n\nIf the program does not stop or finish within the timeout of the session, it still runs."
+    , "Then session_step waits again, with any action."
+    ]
+
+sessionEvaluateDescription :: String
+sessionEvaluateDescription =
+  unwords
+    [ "Evaluate Haskell expressions at the current stop of the session, in its scope."
+    , "Only the variables that the code at the stop uses are in scope."
+    , "An evaluation forces lazy values. If it throws an exception, the result shows the exception."
+    , "A value with a constructor shows only its outer constructor: to see the whole value,"
+    , "ask for show EXPR, for example \"show total\"."
+    ]
+
+sessionBreakpointsDescription :: String
+sessionBreakpointsDescription =
+  unwords
+    [ "Replace all breakpoints of the session at the current stop,"
+    , "and return the state of each new breakpoint."
+    , "Each breakpoint has the form FILE:LINE [skip N] [if CONDITION], as in the snapshot tool."
+    , "Leave out breakpoints to remove all of them."
+    , "This works only at a stop: hdb cannot change breakpoints while the program runs."
+    ]
+
+sessionEndDescription :: String
+sessionEndDescription =
+  unwords
+    [ "End the debug session: stop the program and hdb."
+    , "Returns the program output since the last call."
+    ]
 
 snapshotDescription :: String
 snapshotDescription =

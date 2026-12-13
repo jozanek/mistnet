@@ -7,7 +7,16 @@
 -- hdb is a child process of mistnet, and the program runs in a child of hdb
 -- (the external interpreter). The tests find them with @pgrep -P@. When a
 -- test fails, it kills the processes that it found.
-module SignalTests (signalTests) where
+module SignalTests
+  ( signalTests
+  , withAgent
+  , stopAndCheck
+  , agentPid
+  , childPids
+  , descendants
+  , stillRunning
+  , waitFor
+  ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, bracket, try)

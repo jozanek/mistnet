@@ -2,14 +2,16 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TemplateHaskell #-}
 
--- | The MCP server of mistnet: one tool, @snapshot@, over stdio. It calls
--- the same core and returns the same text as the CLI.
+-- | The MCP server of mistnet, over stdio. The tool @snapshot@ calls the
+-- same core and returns the same text as the CLI. The session tools
+-- (@session_start@ and the others) keep a debug session open between calls.
 module Mistnet.Mcp
   ( runMcpServer
-  , snapshotTool
+  , mcpTools
   , handleTool
   ) where
 
+import Control.Exception (finally)
 import Data.Aeson.Text (encodeToLazyText)
 import Data.List (find)
 import Data.Map.Strict (Map)
@@ -22,46 +24,84 @@ import MCP.Server
 import MCP.Server.Derive
 import Mistnet.Mcp.Tool
 import Mistnet.Options
-import Mistnet.Render (renderSnapshot)
+import Mistnet.Render (renderSessionReply, renderSnapshot)
+import Mistnet.Session
 import Mistnet.Snapshot
 
 runMcpServer :: IO ()
-runMcpServer =
+runMcpServer = do
+  sessions <- newSessions sessionIdleTime
+  -- At the end of stdin the server returns. Then stop the hdb of an open
+  -- session: other threads do not run their cleanup when the program ends.
   runMcpServerStdio
     McpServerInfo
       { serverName = "mistnet"
       , serverVersion = "0.1.0.0"
       , serverInstructions =
           "Use the snapshot tool to run a Haskell program under hdb, the debugger for GHC, "
-            <> "and to see the stack, the local variables and the values of expressions."
+            <> "and to see the stack, the local variables and the values of expressions. "
+            <> "Use the session tools to keep the program stopped between calls."
       }
-    noHandlers {tools = Just snapshotTool}
+    noHandlers {tools = Just (mcpTools sessions)}
+    `finally` closeSessions sessions
 
--- | The handlers that list and call the tool.
-snapshotTool :: (ToolListHandler, ToolCallHandler)
-snapshotTool = (listTools, explainArguments listTools callTool)
+-- | A session ends after this many seconds without a call.
+sessionIdleTime :: Int
+sessionIdleTime = 600
+
+-- | The handlers that list and call the tools.
+mcpTools :: Sessions -> (ToolListHandler, ToolCallHandler)
+mcpTools sessions = (listTools, explainArguments listTools callTool)
   where
-    (listTools, callTool) = $(deriveToolHandlerWithDescription ''Tool 'handleTool toolDescriptions)
+    handle = handleTool sessions
+    (listTools, callTool) = $(deriveToolHandlerWithDescription ''Tool 'handle toolDescriptions)
 
--- | Run one snapshot. Wrong input gives the same message as the CLI.
-handleTool :: ClientContext -> Tool -> IO Content
-handleTool _ tool = do
-  built <- buildRequest (toolOptions tool)
-  case built of
-    Left problem -> pure (ContentText ("mistnet: " <> problem))
-    Right req -> ContentText . renderSnapshot <$> runSnapshot req
+-- | Run one tool call. Wrong input gives the same message as the CLI.
+handleTool :: Sessions -> ClientContext -> Tool -> IO Content
+handleTool sessions _ tool =
+  ContentText <$> case tool of
+    Snapshot {project, entry, args, breakpoints, exceptions, expressions, stops, timeout} ->
+      withRequest
+        (toolOptions project entry args breakpoints exceptions expressions stops timeout)
+        (fmap renderSnapshot . runSnapshot)
+    SessionStart {project, entry, args, breakpoints, exceptions, expressions, timeout} ->
+      withRequest
+        (toolOptions project entry args breakpoints exceptions expressions Nothing timeout)
+        (fmap renderSessionReply . startSession sessions)
+    SessionStep {action} -> renderSessionReply <$> stepSession sessions (toResume action)
+    SessionEvaluate {expressions} -> case fromMaybe [] expressions of
+      [] -> pure "mistnet: give at least one expression."
+      given -> renderSessionReply <$> evaluateInSession sessions given
+    SessionBreakpoints {breakpoints} -> case traverse parseBreakpointSpec (fromMaybe [] breakpoints) of
+      Left problem -> pure ("mistnet: " <> problem)
+      Right specs -> renderSessionReply <$> setSessionBreakpoints sessions specs
+    SessionEnd -> renderSessionReply <$> endSession sessions
+  where
+    withRequest options run = buildRequest options >>= either (pure . ("mistnet: " <>)) run
+    toResume Continue = ResumeContinue
+    toResume Next = ResumeNext
+    toResume StepIn = ResumeStepIn
 
-toolOptions :: Tool -> Options
-toolOptions tool =
+toolOptions ::
+  Maybe Text ->
+  Maybe Text ->
+  Maybe [Text] ->
+  Maybe [Text] ->
+  Maybe ExceptionChoice ->
+  Maybe [Text] ->
+  Maybe Int ->
+  Maybe Int ->
+  Options
+toolOptions project entry args breakpoints exceptions expressions stops timeout =
   defaultOptions
-    { optionsProject = T.unpack <$> project tool
-    , optionsEntry = T.unpack <$> entry tool
-    , optionsArgs = fromMaybe [] (args tool)
-    , optionsBreakpoints = fromMaybe [] (breakpoints tool)
-    , optionsExceptions = maybe NoExceptionStops toExceptionStops (exceptions tool)
-    , optionsExpressions = fromMaybe [] (expressions tool)
-    , optionsStops = stops tool
-    , optionsTimeout = timeout tool
+    { optionsProject = T.unpack <$> project
+    , optionsEntry = T.unpack <$> entry
+    , optionsArgs = fromMaybe [] args
+    , optionsBreakpoints = fromMaybe [] breakpoints
+    , optionsExceptions = maybe NoExceptionStops toExceptionStops exceptions
+    , optionsExpressions = fromMaybe [] expressions
+    , optionsStops = stops
+    , optionsTimeout = timeout
     }
   where
     toExceptionStops None = NoExceptionStops

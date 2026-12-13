@@ -1,0 +1,187 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Debug sessions with state: through the core ("Mistnet.Session"), and
+-- through the MCP server. Every way to end a session must stop hdb.
+module SessionTests (sessionTests) where
+
+import Control.Exception (finally)
+import Data.Aeson (object, (.=))
+import Data.Aeson.Types (Pair, parseMaybe)
+import Data.ByteString.Lazy qualified as BL
+import Data.Maybe (isJust)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import McpTests (Server (..), call, contentText, handshake)
+import Mistnet.Render (renderSessionReply)
+import Mistnet.Session
+import Mistnet.Snapshot
+import SignalTests (agentPid, childPids, descendants, stillRunning, stopAndCheck, waitFor, withAgent)
+import System.Directory (makeAbsolute)
+import System.Exit (ExitCode (..))
+import System.IO (hClose)
+import System.Posix.Process (getProcessID)
+import System.Posix.Signals (sigTERM)
+import System.Process (readProcessWithExitCode, waitForProcess)
+import System.Timeout (timeout)
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.Golden (goldenVsString)
+import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
+
+sessionTests :: TestTree
+sessionTests =
+  testGroup
+    "Sessions"
+    [ goldenVsString "a session steps through the program" "test/integration/golden/session-steps.txt" $ do
+        root <- makeAbsolute "test/integration/programs/steps"
+        sessions <- newSessions 600
+        let req =
+              (defaultRequest root "app/Main.hs")
+                { requestArgs = ["noloop"]
+                , requestBreakpoints = [breakpointAt "app/Main.hs" 19]
+                }
+        calls <-
+          sequence
+            [ (,) "start, with a breakpoint at line 19" <$> startSession sessions req
+            , (,) "step_in" <$> stepSession sessions ResumeStepIn
+            , (,) "step_in" <$> stepSession sessions ResumeStepIn
+            , (,) "evaluate x and show (x + 1)" <$> evaluateInSession sessions ["x", "show (x + 1)"]
+            , (,) "next" <$> stepSession sessions ResumeNext
+            , (,) "next" <$> stepSession sessions ResumeNext
+            , (,) "breakpoints: line 12" <$> setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 12]
+            , (,) "continue" <$> stepSession sessions ResumeContinue
+            , (,) "evaluate r" <$> evaluateInSession sessions ["r"]
+            , (,) "continue" <$> stepSession sessions ResumeContinue
+            , (,) "continue, after the end" <$> stepSession sessions ResumeContinue
+            ]
+            `finally` closeSessions sessions
+        pure (transcript calls)
+    , testCase "while the program runs, evaluation and breakpoints wait for a stop" $ do
+        root <- makeAbsolute "test/integration/programs/idle"
+        sessions <- newSessions 600
+        flip finally (closeSessions sessions) $ do
+          started <- startSession sessions (defaultRequest root "app/Main.hs") {requestStopTimeout = 3}
+          answerOf started @?= Just (Started [] (OutcomeRunning 3) "waiting\n")
+          evaluated <- evaluateInSession sessions ["1 + 1"]
+          answerOf evaluated @?= Just ProgramRuns
+          set <- setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 9]
+          answerOf set @?= Just ProgramRuns
+          stepped <- stepSession sessions ResumeContinue
+          answerOf stepped @?= Just (Moved (OutcomeRunning 3) "")
+          ended <- endSession sessions
+          answerOf ended @?= Just (EndedOnRequest "")
+          hdbs <- ownHdbs
+          hdbs @?= []
+          after <- stepSession sessions ResumeContinue
+          after @?= NoSession Nothing
+    , testCase "a session ends after the idle time, and hdb stops" $ do
+        sessions <- newSessions 2
+        started <- startCounter sessions
+        assertStopped started
+        waitFor "hdb to stop after the idle time" (null <$> ownHdbs)
+        after <- stepSession sessions ResumeContinue
+        after @?= NoSession (Just 2)
+    , testCase "a new start ends the open session" $ do
+        sessions <- newSessions 600
+        flip finally (closeSessions sessions) $ do
+          startCounter sessions >>= assertStopped
+          startCounter sessions >>= assertStopped
+          hdbs <- ownHdbs
+          length hdbs @?= 1
+        hdbs <- ownHdbs
+        hdbs @?= []
+    , testCase "a project that cabal cannot load ends the session at once" $ do
+        root <- makeAbsolute "test/integration/programs/nodep"
+        sessions <- newSessions 600
+        started <- startSession sessions (defaultRequest root "app/Main.hs")
+        case started of
+          Reply _ (Started [] (OutcomeEnd (EndLoadFailed _)) _) -> pure ()
+          other -> assertFailure ("expected a failed load, got " ++ show other)
+        after <- stepSession sessions ResumeContinue
+        after @?= NoSession Nothing
+        hdbs <- ownHdbs
+        hdbs @?= []
+    , testCase "a session through the MCP server, ended by session_end" $ do
+        root <- makeAbsolute "test/integration/programs/counter"
+        withAgent ["mcp"] $ \agent (input, output) -> do
+          let server = Server input output
+          handshake server
+          started <- callTool server 2 "session_start" (counterArguments root)
+          assertContains started "Stop 1: breakpoint"
+          assertContains started "The session is open, and the program is stopped."
+          stepped <- callTool server 3 "session_step" ["action" .= ("continue" :: Text)]
+          assertContains stepped "Stop 2: breakpoint"
+          assertContains stepped "New program output:\n  apple: 6\n"
+          evaluated <- callTool server 4 "session_evaluate" ["expressions" .= ["itemPrice item" :: Text]]
+          evaluated @?= "Expressions:\n  itemPrice item :: Int = 5\n"
+          pid <- agentPid agent
+          hdbs <- childPids pid
+          assertBool "hdb does not run as a child of mistnet" (not (null hdbs))
+          ended <- callTool server 5 "session_end" []
+          assertContains ended "End: mistnet ended the session. The program did not finish."
+          running <- stillRunning 50 hdbs
+          running @?= []
+          after <- callTool server 6 "session_step" ["action" .= ("next" :: Text)]
+          after @?= "There is no open session. Start a session first.\n"
+    , testCase "the end of stdin ends the session and stops hdb" $ do
+        root <- makeAbsolute "test/integration/programs/counter"
+        withAgent ["mcp"] $ \agent (input, output) -> do
+          let server = Server input output
+          handshake server
+          started <- callTool server 2 "session_start" (counterArguments root)
+          assertContains started "Stop 1: breakpoint"
+          pid <- agentPid agent
+          processes <- descendants pid
+          assertBool "hdb does not run as a child of mistnet" (not (null processes))
+          hClose input
+          code <- timeout 30000000 (waitForProcess agent)
+          assertBool "mistnet did not exit after the end of stdin" (isJust code)
+          running <- stillRunning 50 processes
+          running @?= []
+    , testCase "SIGTERM with an open session stops hdb" $ do
+        root <- makeAbsolute "test/integration/programs/counter"
+        withAgent ["mcp"] $ \agent (input, output) -> do
+          let server = Server input output
+          handshake server
+          started <- callTool server 2 "session_start" (counterArguments root)
+          assertContains started "Stop 1: breakpoint"
+          stopAndCheck agent sigTERM (ExitFailure 143)
+    ]
+
+startCounter :: Sessions -> IO Reply
+startCounter sessions = do
+  root <- makeAbsolute "test/integration/programs/counter"
+  startSession sessions (defaultRequest root "app/Main.hs") {requestBreakpoints = [breakpointAt "app/Main.hs" 17]}
+
+counterArguments :: FilePath -> [Pair]
+counterArguments root = ["project" .= root, "breakpoints" .= ["app/Main.hs:17" :: Text]]
+
+assertStopped :: Reply -> IO ()
+assertStopped (Reply _ (Started _ (OutcomeStop 1 _) _)) = pure ()
+assertStopped other = assertFailure ("expected the first stop, got " ++ show other)
+
+answerOf :: Reply -> Maybe Answer
+answerOf (Reply _ answer) = Just answer
+answerOf (NoSession _) = Nothing
+
+-- | The hdb processes that this test process started.
+ownHdbs :: IO [String]
+ownHdbs = do
+  me <- getProcessID
+  (_, out, _) <- readProcessWithExitCode "pgrep" ["-P", show me, "hdb"] ""
+  pure (lines out)
+
+-- | Call a tool of the MCP server, and return the text of its answer.
+callTool :: Server -> Int -> Text -> [Pair] -> IO Text
+callTool server requestId name arguments = do
+  reply <- call server requestId "tools/call" (object ["name" .= name, "arguments" .= object arguments])
+  maybe (assertFailure ("no text in " ++ show reply)) pure (parseMaybe contentText reply)
+
+assertContains :: Text -> Text -> IO ()
+assertContains text part = assertBool (T.unpack text) (part `T.isInfixOf` text)
+
+-- | Each call, and the text of its answer.
+transcript :: [(Text, Reply)] -> BL.ByteString
+transcript calls =
+  BL.fromStrict . TE.encodeUtf8 $
+    T.concat [">> " <> name <> "\n" <> renderSessionReply reply <> "\n" | (name, reply) <- calls]

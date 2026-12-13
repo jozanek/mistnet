@@ -1,26 +1,28 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The text that mistnet prints for a snapshot. The CLI and the MCP
--- server both print this text.
+-- | The text that mistnet prints for a snapshot and for the answers of a
+-- session. The CLI and the MCP server both print this text.
 --
 -- Paths inside the project folder are relative to it, everywhere, also in
 -- the program output.
 module Mistnet.Render
   ( renderSnapshot
+  , renderSessionReply
   , renderBreakpointSpec
   ) where
 
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Mistnet.Dap.Client (Seconds)
+import Mistnet.Session
 import Mistnet.Snapshot
 import System.FilePath (addTrailingPathSeparator, isAbsolute)
 
 renderSnapshot :: SnapshotResult -> Text
 renderSnapshot result =
-  relative (T.unlines (breakpointLines ++ stopLines ++ outputLines ++ endLines ++ noteLines))
+  relative (resultProjectRoot result) (T.unlines (breakpointLines ++ stopLines ++ outputLines ++ endLines ++ noteLines))
   where
-    relative = T.replace (T.pack (addTrailingPathSeparator (resultProjectRoot result))) ""
     breakpointLines
       | null (resultBreakpoints result) = []
       | otherwise =
@@ -37,11 +39,78 @@ renderSnapshot result =
     failed (EndFailed _) = True
     failed _ = False
     endLines = renderEnd (length (resultStops result)) (resultEnd result)
-    noteLines
-      | any hasUnevaluated (resultStops result) =
-          ["", "Note: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it."]
-      | otherwise = []
+    noteLines = unevaluatedNote (resultStops result)
+
+-- | Paths inside the project folder become relative to it.
+relative :: FilePath -> Text -> Text
+relative root = T.replace (T.pack (addTrailingPathSeparator root)) ""
+
+unevaluatedNote :: [Stop] -> [Text]
+unevaluatedNote stops
+  | any hasUnevaluated stops =
+      ["", "Note: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it."]
+  | otherwise = []
+  where
     hasUnevaluated stop = any ((== "_") . variableValue) (stopLocals stop)
+
+-- | The text of an answer of a session. The program output is the output
+-- since the last answer.
+renderSessionReply :: Reply -> Text
+renderSessionReply (NoSession Nothing) = "There is no open session. Start a session first.\n"
+renderSessionReply (NoSession (Just idle)) =
+  "There is no open session. The last session ended after "
+    <> duration idle
+    <> " without a call. Start a new session.\n"
+renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines answer))
+  where
+    -- The note about _ comes only in the first answer, not after each stop.
+    answerLines (Started statuses outcome output) =
+      breakpointLines statuses ++ outcomeLines outcome (startOutput outcome output) ++ note outcome
+    answerLines (Moved outcome output) = outcomeLines outcome (newOutput output)
+    answerLines (Evaluated values) = "Expressions:" : concatMap (indentBlock "  " . valueText) values
+    answerLines (BreakpointsSet []) = ["Breakpoints: none"]
+    answerLines (BreakpointsSet statuses) = "Breakpoints:" : map (statusLine' root) statuses
+    answerLines ProgramRuns =
+      ["The program runs, so there is no stop. Step to wait for a stop, or end the session."]
+    answerLines (EndedOnRequest output) =
+      newOutput output ++ ["End: mistnet ended the session. The program did not finish."]
+
+    breakpointLines [] = []
+    breakpointLines statuses = "Breakpoints:" : map (statusLine' root) statuses ++ [""]
+
+    note (OutcomeStop _ stop) = unevaluatedNote [stop]
+    note _ = []
+
+    outcomeLines (OutcomeStop n stop) output =
+      renderStop n stop ++ output ++ ["The session is open, and the program is stopped."]
+    outcomeLines (OutcomeRunning seconds) output =
+      output
+        ++ [ "The program did not stop or finish within "
+               <> tshow seconds
+               <> " s. It still runs, and the session is open."
+               <> " Step to wait for a stop, or end the session."
+           ]
+    outcomeLines (OutcomeEnd end) output = output ++ renderEnd 0 end ++ ["The session is over."]
+
+    -- The first answer shows the output as a snapshot does.
+    startOutput outcome output
+      | T.null output && failed outcome = []
+      | T.null output = ["Program output: none", ""]
+      | otherwise = "Program output:" : map (indent "  ") (textLines output) ++ [""]
+    failed (OutcomeEnd (EndLoadFailed _)) = True
+    failed (OutcomeEnd (EndFailed _)) = True
+    failed _ = False
+
+    -- Later answers show only new output.
+    newOutput output
+      | T.null output = []
+      | otherwise = "New program output:" : map (indent "  ") (textLines output) ++ [""]
+
+-- | A time in minutes when it is a whole number of minutes, else in seconds.
+duration :: Seconds -> Text
+duration seconds
+  | seconds >= 60 && seconds `mod` 60 == 0 = plural (seconds `div` 60) "minute"
+  | otherwise = plural seconds "second"
 
 -- | A breakpoint in the syntax of the CLI: @FILE:LINE [skip N] [if CONDITION]@.
 renderBreakpointSpec :: BreakpointSpec -> Text

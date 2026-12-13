@@ -8,6 +8,8 @@ module McpTests
   , Server (..)
   , handshake
   , send
+  , call
+  , contentText
   ) where
 
 import Control.Exception (bracket)
@@ -30,11 +32,12 @@ mcpTests :: TestTree
 mcpTests =
   testGroup
     "MCP"
-    [ testCase "the server lists one tool: snapshot" $
+    [ testCase "the server lists the snapshot tool and the session tools" $
         withServer $ \server -> do
           reply <- call server 2 "tools/list" (object [])
           names <- expectJust "tool names" (parseMaybe toolNames reply)
-          names @?= ["snapshot"]
+          names
+            @?= ["snapshot", "session_start", "session_step", "session_evaluate", "session_breakpoints", "session_end"]
     , testCase "the snapshot tool returns the same text as the core" $ do
         root <- makeAbsolute "test/integration/programs/counter"
         withServer $ \server -> do

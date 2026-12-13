@@ -24,6 +24,20 @@ module Mistnet.Snapshot
     -- * Running
   , runSnapshot
 
+    -- * Parts of a session, also for "Mistnet.Session"
+  , withConnection
+  , setUp
+  , Wait (..)
+  , waitForStop
+  , inspectStop
+  , Resume (..)
+  , resume
+  , evaluateAtStop
+  , replaceBreakpoints
+  , disconnect
+  , programOutput
+  , withHdbOutput
+
     -- * Breakpoint paths
   , outsideProject
   , breakpointPaths
@@ -31,14 +45,14 @@ module Mistnet.Snapshot
   ) where
 
 import Control.Exception (bracket, finally)
-import Control.Monad (forM, void)
+import Control.Monad (forM, forM_, void)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.Aeson (Value (Null), object, (.=))
 import Data.Either (fromRight, lefts)
 import Data.List (nub, sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, listToMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
@@ -150,30 +164,43 @@ data End
 -- | Run one snapshot. hdb stops at the end, also after an exception or a
 -- signal ('stopOnSignal').
 runSnapshot :: SnapshotRequest -> IO SnapshotResult
-runSnapshot given = stopOnSignal $ do
+runSnapshot given = withConnection given failed runSession
+  where
+    failed req end = pure (SnapshotResult (requestProjectRoot req) [] [] "" end)
+
+-- | Find hdb, start it in the project folder, connect to it, and run the
+-- action. The action gets the request with the real path of the project
+-- folder. Without hdb or without a connection, @failed@ runs instead, with
+-- the reason. hdb stops at the end, also after an exception or a signal
+-- ('stopOnSignal').
+withConnection ::
+  SnapshotRequest ->
+  (SnapshotRequest -> End -> IO a) ->
+  (SnapshotRequest -> Client -> IO a) ->
+  IO a
+withConnection given failed action = stopOnSignal $ do
   -- hdb names each module by a path that starts with its real current
   -- folder, and it compares paths as text. So take the symbolic links and
   -- the @..@ out of the project folder.
   root <- canonicalizePath (requestProjectRoot given)
   let req = given {requestProjectRoot = root}
-      emptyResult = SnapshotResult root [] [] ""
   found <- findHdb (requestHdb req)
   case found of
-    Left problem -> pure (emptyResult (EndFailed problem))
+    Left problem -> failed req (EndFailed problem)
     Right hdb ->
       withSystemTempDirectory "mistnet" $ \tmp ->
         bracket (startHdb hdb root (tmp </> "hdb.log")) stopHdb $ \p -> do
           connected <- connectClient (requestTraceFile req) (hdbPort p) 30 (hdbRunning p)
           case connected of
-            Left problem -> pure (emptyResult (EndFailed problem))
-            Right client -> runSession client req `finally` closeClient client
+            Left problem -> failed req (EndFailed problem)
+            Right client -> action req client `finally` closeClient client
 
-runSession :: Client -> SnapshotRequest -> IO SnapshotResult
-runSession client req = do
+runSession :: SnapshotRequest -> Client -> IO SnapshotResult
+runSession req client = do
   configured <- setUp client req
   (statuses, stops, end) <- case configured of
     Left end -> pure ([], [], end)
-    Right statuses -> do
+    Right (statuses, _) -> do
       (stops, end) <- collectStops client req
       pure (statuses, stops, end)
   -- After a timeout the program still runs, and hdb cannot answer a
@@ -181,27 +208,41 @@ runSession client req = do
   case end of
     EndTimeout _ -> pure ()
     _ -> disconnect client
+  output <- programOutput client
+  end' <- withHdbOutput client end
+  pure (SnapshotResult (requestProjectRoot req) statuses stops output end')
+
+-- | What the program wrote to stdout and stderr so far.
+programOutput :: Client -> IO Text
+programOutput client = do
   output <- outputSoFar client
-  let programOutput = T.concat [outputLineText line | line <- output, isProgramOutput line]
+  pure (T.concat [outputLineText line | line <- output, isProgramOutput line])
+
+-- | A failed load without its own text gets hdb's output. A cabal error
+-- comes with its own text.
+withHdbOutput :: Client -> End -> IO End
+withHdbOutput client (EndLoadFailed given)
+  | T.null given = do
+      output <- outputSoFar client
       -- Leave out the long list of GHC flags that hdb prints first.
-      hdbOutput =
-        T.concat
+      pure
+        $ EndLoadFailed
+        $ T.concat
           [ outputLineText line
           | line <- output
           , not (isProgramOutput line)
           , not ("libdir:" `T.isPrefixOf` outputLineText line)
           ]
-      -- Without text, use hdb's output. A cabal error comes with its own text.
-      end' = case end of
-        EndLoadFailed given | T.null given -> EndLoadFailed hdbOutput
-        _ -> end
-  pure (SnapshotResult (requestProjectRoot req) statuses stops programOutput end')
-  where
-    isProgramOutput line = outputLineCategory line `elem` [Just "stdout", Just "stderr"]
+withHdbOutput _ end = pure end
+
+isProgramOutput :: OutputLine -> Bool
+isProgramOutput line = outputLineCategory line `elem` [Just "stdout", Just "stderr"]
 
 -- | Start the debug session, and set the breakpoints. The first request
--- after @launch@ waits until hdb has loaded the project.
-setUp :: Client -> SnapshotRequest -> IO (Either End [BreakpointStatus])
+-- after @launch@ waits until hdb has loaded the project. The result has the
+-- state of each breakpoint, and the paths of the files where hdb has
+-- breakpoints now.
+setUp :: Client -> SnapshotRequest -> IO (Either End ([BreakpointStatus], [FilePath]))
 setUp client req = runExceptT $ do
   _ <- dap setUpEnd (request client 30 "initialize" initializeArguments)
   launch <- dap setUpEnd (sendRequest client "launch" (launchArguments req))
@@ -211,9 +252,9 @@ setUp client req = runExceptT $ do
     dap loadEnd
       $ request client loadTime "setExceptionBreakpoints"
       $ object ["filters" .= exceptionFilters (requestExceptionStops req)]
-  statuses <- setBreakpoints client req
+  set <- setBreakpoints setUpEnd client req
   _ <- dap setUpEnd (request client 30 "configurationDone" Null)
-  pure statuses
+  pure set
   where
     loadTime = requestLoadTimeout req
     loadEnd (TimedOut _) =
@@ -237,8 +278,11 @@ setUpEnd err = EndFailed (describeClientError err)
 dap :: (ClientError -> End) -> IO (Either ClientError a) -> ExceptT End IO a
 dap toEnd action = ExceptT (either (Left . toEnd) Right <$> action)
 
-setBreakpoints :: Client -> SnapshotRequest -> ExceptT End IO [BreakpointStatus]
-setBreakpoints client req = do
+-- | Set the breakpoints of the request. The result has the state of each
+-- breakpoint, and the paths of the files where hdb has breakpoints now.
+setBreakpoints ::
+  (ClientError -> End) -> Client -> SnapshotRequest -> ExceptT End IO ([BreakpointStatus], [FilePath])
+setBreakpoints toEnd client req = do
   let root = requestProjectRoot req
       indexed = zip [0 :: Int ..] (requestBreakpoints req)
       byFile =
@@ -246,7 +290,7 @@ setBreakpoints client req = do
   answers <- forM byFile $ \(file, entries) -> do
     let send path = do
           body <-
-            dap setUpEnd
+            dap toEnd
               $ request client 30 "setBreakpoints"
               $ setBreakpointsArguments path (map snd entries)
           either
@@ -254,18 +298,18 @@ setBreakpoints client req = do
             pure
             (fieldOf "breakpoints" body)
     paths <- liftIO (breakpointPaths root file)
-    replies <- firstVerified send Nothing paths
-    pure (zipWith status entries (map Just replies ++ repeat Nothing))
-  pure (map snd (sortOn fst (concat answers)))
+    (replies, used) <- firstVerified send Nothing paths
+    pure (zipWith status entries (map Just replies ++ repeat Nothing), used)
+  pure (map snd (sortOn fst (concatMap fst answers)), mapMaybe snd answers)
   where
     -- hdb compares paths as text (hdb issue #422). So try each form of the
     -- path until hdb verifies a breakpoint. Without one, keep the first
     -- answer.
-    firstVerified _ kept [] = pure (fromMaybe [] kept)
+    firstVerified _ kept [] = pure (fromMaybe [] kept, Nothing)
     firstVerified send kept (path : rest) = do
       replies <- send path
       if any breakpointResultVerified replies
-        then pure replies
+        then pure (replies, Just path)
         else firstVerified send (Just (fromMaybe replies kept)) rest
     status (i, spec) (Just (BreakpointResult verified line message)) =
       (i, BreakpointStatus spec verified line message)
@@ -279,28 +323,71 @@ data Wait
   | WaitFailed End
 
 collectStops :: Client -> SnapshotRequest -> IO ([Stop], End)
-collectStops client req = go []
+collectStops client req = waitForStop client (requestStopTimeout req) >>= go []
   where
-    go stops = do
-      waited <- waitForStop client (requestStopTimeout req)
-      case waited of
-        Finished code -> pure (reverse stops, EndFinished code)
-        WaitFailed end -> pure (reverse stops, end)
-        Stopped body -> do
-          stop <- inspectStop client req body
-          let stops' = stop : stops
-          if length stops' >= requestMaxStops req
-            then pure (reverse stops', EndStopLimit)
-            else case stoppedThreadId body of
-              Nothing ->
-                pure (reverse stops', EndFailed "hdb did not say which thread stopped, so mistnet cannot continue")
-              Just thread -> do
-                continued <- request client 30 "continue" (object ["threadId" .= thread])
-                case continued of
-                  -- The program ended at once. The terminated event waits in the queue.
-                  Left Ended -> go stops'
-                  Left err -> pure (reverse stops', EndFailed (describeClientError err))
-                  Right _ -> go stops'
+    go stops waited = case waited of
+      Finished code -> pure (reverse stops, EndFinished code)
+      WaitFailed end -> pure (reverse stops, end)
+      Stopped body -> do
+        stop <- inspectStop client req body
+        let stops' = stop : stops
+        if length stops' >= requestMaxStops req
+          then pure (reverse stops', EndStopLimit)
+          else case stoppedThreadId body of
+            Nothing ->
+              pure (reverse stops', EndFailed "hdb did not say which thread stopped, so mistnet cannot continue")
+            Just thread -> resume client (requestStopTimeout req) ResumeContinue thread >>= go stops'
+
+-- | How the program goes on from a stop.
+data Resume
+  = -- | Run to the next breakpoint, or to the end.
+    ResumeContinue
+  | -- | Go to the next line of the same function.
+    ResumeNext
+  | -- | Go to the next place where hdb can stop, also inside a function
+    -- that the line calls.
+    ResumeStepIn
+  deriving (Eq, Show)
+
+-- | Let the program go on from a stop of the thread, and wait for the next
+-- stop or the end within the timeout.
+resume :: Client -> Seconds -> Resume -> Int -> IO Wait
+resume client seconds how thread = do
+  sent <- request client 30 command (object ["threadId" .= thread])
+  case sent of
+    -- The program ended at once. The terminated event waits in the queue.
+    Left Ended -> waitForStop client seconds
+    Left err -> pure (WaitFailed (EndFailed (describeClientError err)))
+    Right _ -> waitForStop client seconds
+  where
+    command = case how of
+      ResumeContinue -> "continue"
+      ResumeNext -> "next"
+      ResumeStepIn -> "stepIn"
+
+-- | Evaluate the expressions in the top frame of the stop of the thread.
+-- hdb gives the frames new IDs at each stop, and an old ID gives no error,
+-- only "not in scope". So ask for the stack first.
+evaluateAtStop :: Client -> Int -> [Text] -> IO [(Text, Either Text EvaluateResult)]
+evaluateAtStop client thread expressions = do
+  frames <- query client "stackTrace" (object ["threadId" .= thread]) (fieldOf "stackFrames")
+  case frames of
+    Left problem -> pure [(expression, Left problem) | expression <- expressions]
+    Right list ->
+      forM expressions $ \expression ->
+        (,) expression <$> evaluateIn client (frameId <$> listToMaybe list) expression
+
+-- | Replace the breakpoints at a stop. Remove the breakpoints of the old
+-- paths, and set the new ones. hdb does not answer while the program runs,
+-- so call this only at a stop.
+replaceBreakpoints ::
+  Client -> SnapshotRequest -> [FilePath] -> [BreakpointSpec] -> IO (Either End ([BreakpointStatus], [FilePath]))
+replaceBreakpoints client req oldPaths specs = runExceptT $ do
+  forM_ oldPaths $ \path ->
+    dap failure (request client 30 "setBreakpoints" (setBreakpointsArguments path []))
+  setBreakpoints failure client req {requestBreakpoints = specs}
+  where
+    failure = EndFailed . describeClientError
 
 -- | Wait for a stop or for the end of the program. Other events do not
 -- count, and they do not extend the timeout.

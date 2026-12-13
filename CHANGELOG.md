@@ -18,6 +18,13 @@
   breakpoint file has a symbolic link or `..`, for example
   `--project /tmp/demo` on macOS. Before, hdb verified no breakpoint
   there.
+- The MCP server has a debug session with state: the tools
+  `session_start`, `session_step` (`continue`, `next` or `step_in`),
+  `session_evaluate`, `session_breakpoints` and `session_end`. A session
+  loads the project once and keeps the program stopped between calls.
+  There is one session at a time. It ends after 10 minutes without a call,
+  when the program finishes, and at the end of stdin. The CLI has no
+  session.
 - The MCP tool answers an argument of the wrong type with a tool error
   (`isError: true`), not with a JSON-RPC error. The message says what the
   input schema expects, for example
