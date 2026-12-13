@@ -103,10 +103,12 @@ thread, also while hdb loads the project or the program runs.
   thread of the call with an exception. A cancelled `session_start` ends
   its session, because no later call would use it. After another cancelled
   call, the session stays open, and the session thread finishes its work.
-- **No step out.** hdb 0.15.0.0 answers `stepOut`, but in IO code it does
-  not stop in the caller: it runs to the next breakpoint or to the end. The
-  stack showed only the top frame in every check. So mistnet offers no step
-  out.
+- **No step out.** hdb 0.15.0.0 answers `stepOut`, but it does not stop in
+  the caller: it runs to a breakpoint further up, or to the end. This
+  happened in IO code, with a lazy argument, and after a strict `let`. hdb
+  passes the step to GHC, and GHCi's `:stepout` does the same in GHC
+  9.14.1, 9.14.2 and 10.1.20261018. The stack showed only the top frame in
+  every check. So mistnet offers no step out.
 
 ## Interfaces
 
