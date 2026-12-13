@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | A debug session with state. A session loads the project once. Then the
@@ -14,6 +15,7 @@ module Mistnet.Session
   , newSessions
   , closeSessions
   , Reply (..)
+  , Exit (..)
   , Answer (..)
   , Outcome (..)
   , Resume (..)
@@ -24,11 +26,12 @@ module Mistnet.Session
   , endSession
   ) where
 
-import Control.Concurrent (forkFinally)
-import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar)
+import Control.Concurrent (ThreadId, forkIOWithUnmask, killThread)
+import Control.Concurrent.MVar (MVar, modifyMVarMasked, modifyMVar_, newMVar, withMVar)
 import Control.Concurrent.STM
+import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, onException, try)
 import Control.Monad (void, when)
-import Data.Either (fromRight)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.Foldable (traverse_)
 import Data.Maybe (isJust)
 import Data.Text (Text)
@@ -42,33 +45,39 @@ import System.Timeout (timeout)
 data Sessions = Sessions
   { sessionsIdle :: Seconds
   -- ^ A session ends after this time without a call.
-  , sessionsSlot :: MVar Slot
+  , sessionsLast :: MVar (Maybe Session)
+  -- ^ The last session that started. It can be over. A call to the session
+  -- holds the 'MVar' until it has its answer, so the calls run one at a
+  -- time.
   }
 
-data Slot
-  = -- | No session. 'Just' the idle time, if the last session ended because
-    -- of it.
-    Empty (Maybe Seconds)
-  | Open Session
-
--- | The mailbox of a session thread, and the sign that it has stopped hdb.
+-- | A session thread, its mailbox, and its exit. The exit is there when the
+-- thread has stopped hdb.
 data Session = Session
-  { sessionMailbox :: TMVar (Command, TMVar Reply)
-  , sessionDone :: TMVar Exit
+  { sessionThread :: ThreadId
+  , sessionMailbox :: TMVar (Command, TMVar Reply)
+  , sessionExit :: TMVar Exit
   }
 
 data Command = Step Resume | Evaluate [Text] | Breakpoints [BreakpointSpec] | Finish
 
--- | Why a session thread ended.
-data Exit = ExitIdle | ExitOther
+-- | How a session ended.
+data Exit
+  = -- | The program finished, or a call ended the session.
+    ExitEnded
+  | -- | No call came within this idle time.
+    ExitIdle Seconds
+  | -- | The session thread failed with this exception.
+    ExitFailed Text
+  deriving (Eq, Show)
 
 -- | The answer to a call.
 data Reply
   = -- | The answer of a session, with its project folder.
     Reply FilePath Answer
-  | -- | No session is open. 'Just' the idle time, if the last session ended
-    -- because of it.
-    NoSession (Maybe Seconds)
+  | -- | No session is open. The exit says how the last session ended. It is
+    -- 'ExitEnded' when no session has started yet.
+    NoSession Exit
   deriving (Eq, Show)
 
 -- | The program output in an answer is the output since the last answer.
@@ -93,38 +102,50 @@ data Outcome
   deriving (Eq, Show)
 
 newSessions :: Seconds -> IO Sessions
-newSessions idle = Sessions idle <$> newMVar (Empty Nothing)
+newSessions idle = Sessions idle <$> newMVar Nothing
 
 -- | End the open session, if there is one. hdb has stopped when this
 -- returns.
 closeSessions :: Sessions -> IO ()
-closeSessions sessions = modifyMVar_ (sessionsSlot sessions) $ \slot -> do
-  stopSession slot
-  pure (Empty Nothing)
+closeSessions sessions = modifyMVar_ (sessionsLast sessions) $ \old -> do
+  traverse_ stopSession old
+  pure Nothing
 
 -- | Start a session: load the project, set the breakpoints, and run the
 -- program to its first stop. An open session ends first. The request gives
 -- the stop timeout for each wait. Its expressions are evaluated at each
 -- stop; its stop limit does not count.
 startSession :: Sessions -> SnapshotRequest -> IO Reply
-startSession sessions req = modifyMVar (sessionsSlot sessions) $ \slot -> do
-  stopSession slot
-  mailbox <- newEmptyTMVarIO
-  done <- newEmptyTMVarIO
-  first <- newEmptyTMVarIO
-  _ <-
-    forkFinally
-      (runSession (sessionsIdle sessions) req mailbox first)
-      (atomically . putTMVar done . fromRight ExitOther)
-  answer <- atomically ((Right <$> takeTMVar first) `orElse` (Left <$> readTMVar done))
-  pure $ case answer of
-    Right reply -> (Open (Session mailbox done), reply)
-    Left _ ->
-      ( Empty Nothing
-      , Reply
-          (requestProjectRoot req)
-          (Started [] (OutcomeEnd (EndFailed "the session stopped before its first stop")) "")
-      )
+startSession sessions req = do
+  -- The new session becomes the last session before the wait for its first
+  -- answer, and no exception can come between the two steps. So a later
+  -- call can always reach the session and stop it.
+  (session, first) <- modifyMVarMasked (sessionsLast sessions) $ \old -> do
+    traverse_ stopSession old
+    mailbox <- newEmptyTMVarIO
+    exit <- newEmptyTMVarIO
+    first <- newEmptyTMVarIO
+    thread <- forkIOWithUnmask $ \unmask ->
+      try (unmask (runSession (sessionsIdle sessions) req mailbox first))
+        >>= atomically . putTMVar exit . either exitOnException id
+    let session = Session thread mailbox exit
+    pure (Just session, (session, first))
+  -- The MCP client can cancel the call during the wait. Then stop the
+  -- session: no later call would use it.
+  answer <- atomically (orExit session (takeTMVar first)) `onException` stopSession session
+  pure (either failedStart id answer)
+  where
+    failedStart exit = Reply (requestProjectRoot req) (Started [] (OutcomeEnd (EndFailed (why exit))) "")
+    why (ExitFailed problem) = "the session failed before its first stop: " <> problem
+    why _ = "the session stopped before its first stop"
+
+-- | The exit of a session thread that ended with an exception. An exception
+-- from another thread ends the session on purpose: 'stopSession', or a
+-- signal.
+exitOnException :: SomeException -> Exit
+exitOnException e
+  | Just (_ :: SomeAsyncException) <- fromException e = ExitEnded
+  | otherwise = ExitFailed (T.takeWhile (/= '\n') (T.pack (displayException e)))
 
 -- | Let the program go on from the stop. If the program runs (after a stop
 -- timeout), wait again.
@@ -143,42 +164,30 @@ setSessionBreakpoints sessions specs = call sessions (Breakpoints specs)
 endSession :: Sessions -> IO Reply
 endSession sessions = call sessions Finish
 
--- | Send a command to the open session, and wait for its answer. If the
--- session thread has ended, the slot becomes empty.
+-- | Send a command to the last session, and wait for its answer.
 call :: Sessions -> Command -> IO Reply
-call sessions command = modifyMVar (sessionsSlot sessions) $ \slot -> case slot of
-  Empty idle -> pure (slot, NoSession idle)
-  Open session -> do
+call sessions command = withMVar (sessionsLast sessions) $ \case
+  Nothing -> pure (NoSession ExitEnded)
+  Just session -> do
     replyVar <- newEmptyTMVarIO
-    answer <-
-      atomically $
-        (Left <$> readTMVar (sessionDone session))
-          `orElse` (putTMVar (sessionMailbox session) (command, replyVar) >> pure (Right ()))
-    case answer of
-      Left exit -> pure (closed exit, NoSession (idleOf exit))
-      Right () -> do
-        reply <-
-          atomically $
-            (Right <$> takeTMVar replyVar) `orElse` (Left <$> readTMVar (sessionDone session))
-        pure $ case (command, reply) of
-          (Finish, Right r) -> (Empty Nothing, r)
-          (_, Right r) -> (slot, r)
-          (_, Left exit) -> (closed exit, NoSession (idleOf exit))
-  where
-    closed exit = Empty (idleOf exit)
-    idleOf ExitIdle = Just (sessionsIdle sessions)
-    idleOf ExitOther = Nothing
+    let orOver = ExceptT . atomically . orExit session
+    reply <- runExceptT $ do
+      orOver (putTMVar (sessionMailbox session) (command, replyVar))
+      orOver (takeTMVar replyVar)
+    pure (either NoSession id reply)
 
--- | End the session of the slot, if there is one, and wait until its thread
--- has stopped hdb.
-stopSession :: Slot -> IO ()
-stopSession (Empty _) = pure ()
-stopSession (Open session) = do
-  replyVar <- newEmptyTMVarIO
-  atomically $
-    void (readTMVar (sessionDone session))
-      `orElse` putTMVar (sessionMailbox session) (Finish, replyVar)
-  atomically (void (readTMVar (sessionDone session)))
+-- | Run the transaction. If it has to wait and the session is over, give
+-- the exit of the session.
+orExit :: Session -> STM a -> STM (Either Exit a)
+orExit session action = (Right <$> action) `orElse` (Left <$> readTMVar (sessionExit session))
+
+-- | End the session, and wait until its thread has stopped hdb. The
+-- exception reaches the thread in every state, also while it loads the
+-- project or waits for a stop. Its cleanup stops hdb.
+stopSession :: Session -> IO ()
+stopSession session = do
+  killThread (sessionThread session)
+  atomically (void (readTMVar (sessionExit session)))
 
 -- | The state of a session thread.
 data State = State
@@ -195,73 +204,64 @@ data State = State
 -- has stopped.
 runSession :: Seconds -> SnapshotRequest -> TMVar (Command, TMVar Reply) -> TMVar Reply -> IO Exit
 runSession idle given mailbox first = do
-  (exit, final) <- withConnection given failed run
-  traverse_ (\(var, reply) -> atomically (putTMVar var reply)) final
+  (exit, lastReply) <- withConnection given noConnection run
+  traverse_ (\(replyVar, reply) -> atomically (putTMVar replyVar reply)) lastReply
   pure exit
   where
-    failed req end = pure (ExitOther, Just (first, Reply (requestProjectRoot req) (Started [] (OutcomeEnd end) "")))
-    run req client = do
-      let root = requestProjectRoot req
-      configured <- setUp client req
-      case configured of
-        Left end -> do
-          end' <- withHdbOutput client end
+    noConnection req failure =
+      pure (ExitEnded, Just (first, Reply (requestProjectRoot req) (Started [] (OutcomeEnd failure) "")))
+
+    run req client =
+      setUp client req >>= \case
+        Left failure -> do
+          failure' <- withHdbOutput client failure
           output <- programOutput client
           disconnect client
-          pure (ExitOther, Just (first, Reply root (Started [] (OutcomeEnd end') output)))
-        Right (statuses, paths) -> do
-          waited <- waitForStop client (requestStopTimeout req)
-          answer client req (State Nothing 0 0 paths) first (Started statuses) waited
+          lastAnswer first (Started [] (OutcomeEnd failure') output)
+        Right (statuses, paths) -> wait >>= answer (State Nothing 0 0 paths) first (Started statuses)
+      where
+        wait = waitForStop client (requestStopTimeout req)
+        send replyVar = atomically . putTMVar replyVar . Reply (requestProjectRoot req)
+        lastAnswer replyVar final = pure (ExitEnded, Just (replyVar, Reply (requestProjectRoot req) final))
 
-    -- Turn what happened into an answer. Go on, or end the session.
-    answer client req state replyVar toAnswer waited = do
-      (outcome, state') <- settle client req state waited
-      (output, state'') <- newOutput client state'
-      let reply = Reply (requestProjectRoot req) (toAnswer outcome output)
-      case outcome of
-        OutcomeEnd _ -> do
-          finish client state''
-          pure (ExitOther, Just (replyVar, reply))
-        _ -> do
-          atomically (putTMVar replyVar reply)
-          loop client req state''
-
-    loop client req state = do
-      next <- timeout (idle * 1000000) (atomically (takeTMVar mailbox))
-      case next of
-        Nothing -> do
+        -- End the session. Its last answer has the output since the last
+        -- answer.
+        endWith state replyVar toAnswer = do
+          (output, _) <- newOutput client state
           finish client state
-          pure (ExitIdle, Nothing)
-        Just (command, replyVar) -> do
-          let reply = atomically . putTMVar replyVar . Reply (requestProjectRoot req)
-          case command of
-            Finish -> do
-              (output, _) <- newOutput client state
-              finish client state
-              pure (ExitOther, Just (replyVar, Reply (requestProjectRoot req) (EndedOnRequest output)))
-            Step how -> do
-              waited <- case stateThread state of
-                Just thread -> resume client (requestStopTimeout req) how thread
-                Nothing -> waitForStop client (requestStopTimeout req)
-              answer client req state replyVar Moved waited
-            Evaluate expressions -> case stateThread state of
-              Nothing -> reply ProgramRuns >> loop client req state
-              Just thread -> do
-                values <- evaluateAtStop client thread expressions
-                reply (Evaluated values)
-                loop client req state
-            Breakpoints specs -> case stateThread state of
-              Nothing -> reply ProgramRuns >> loop client req state
-              Just _ -> do
-                replaced <- replaceBreakpoints client req (statePaths state) specs
-                case replaced of
+          lastAnswer replyVar (toAnswer output)
+
+        -- Answer with what happened after a start or a step. Then wait for
+        -- the next call, or end the session.
+        answer state replyVar toAnswer waited = do
+          (outcome, state') <- settle client req state waited
+          case outcome of
+            OutcomeEnd _ -> endWith state' replyVar (toAnswer outcome)
+            _ -> do
+              (output, state'') <- newOutput client state'
+              send replyVar (toAnswer outcome output)
+              loop state''
+
+        -- Wait for the next call. Without a stop, only a step and the end
+        -- of the session work.
+        loop state =
+          timeout (idle * 1000000) (atomically (takeTMVar mailbox)) >>= \case
+            Nothing -> finish client state >> pure (ExitIdle idle, Nothing)
+            Just (command, replyVar) -> case (command, stateThread state) of
+              (Finish, _) -> endWith state replyVar EndedOnRequest
+              (Step how, Just thread) ->
+                resume client (requestStopTimeout req) how thread >>= answer state replyVar Moved
+              (Step _, Nothing) -> wait >>= answer state replyVar Moved
+              (_, Nothing) -> send replyVar ProgramRuns >> loop state
+              (Evaluate expressions, Just thread) -> do
+                evaluateAtStop client thread expressions >>= send replyVar . Evaluated
+                loop state
+              (Breakpoints specs, Just _) ->
+                replaceBreakpoints client req (statePaths state) specs >>= \case
                   Right (statuses, paths) -> do
-                    reply (BreakpointsSet statuses)
-                    loop client req state {statePaths = paths}
-                  Left end -> do
-                    (output, state') <- newOutput client state
-                    finish client state'
-                    pure (ExitOther, Just (replyVar, Reply (requestProjectRoot req) (Moved (OutcomeEnd end) output)))
+                    send replyVar (BreakpointsSet statuses)
+                    loop state {statePaths = paths}
+                  Left failure -> endWith state replyVar (Moved (OutcomeEnd failure))
 
 -- | The outcome of a wait, and the new state.
 settle :: Client -> SnapshotRequest -> State -> Wait -> IO (Outcome, State)
@@ -275,9 +275,7 @@ settle client req state waited = case waited of
       pure (OutcomeStop n stop, state {stateThread = Just thread, stateStops = n})
   Finished code -> pure (OutcomeEnd (EndFinished code), state)
   WaitFailed (EndTimeout seconds) -> pure (OutcomeRunning seconds, state {stateThread = Nothing})
-  WaitFailed end -> do
-    end' <- withHdbOutput client end
-    pure (OutcomeEnd end', state)
+  WaitFailed failure -> pure (OutcomeEnd failure, state)
 
 -- | The program output since the last answer.
 newOutput :: Client -> State -> IO (Text, State)

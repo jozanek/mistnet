@@ -23,27 +23,38 @@ renderSnapshot :: SnapshotResult -> Text
 renderSnapshot result =
   relative (resultProjectRoot result) (T.unlines (breakpointLines ++ stopLines ++ outputLines ++ endLines ++ noteLines))
   where
-    breakpointLines
-      | null (resultBreakpoints result) = []
-      | otherwise =
-          "Breakpoints:" : map (statusLine' (resultProjectRoot result)) (resultBreakpoints result) ++ [""]
+    breakpointLines = breakpointSection (resultProjectRoot result) (resultBreakpoints result)
     stopLines = concat (zipWith renderStop [1 :: Int ..] (resultStops result))
-    outputLines
-      | T.null (resultOutput result) && failedBeforeFirstStop = []
-      | T.null (resultOutput result) = ["Program output: none", ""]
-      | otherwise = "Program output:" : map (indent "  ") (textLines (resultOutput result)) ++ [""]
-    -- A failed session without a stop: in most cases the program did not
-    -- start, so do not say "none" about its output.
-    failedBeforeFirstStop = null (resultStops result) && failed (resultEnd result)
-    failed (EndLoadFailed _) = True
-    failed (EndFailed _) = True
-    failed _ = False
+    outputLines =
+      programOutputSection (null (resultStops result) && isFailure (resultEnd result)) (resultOutput result)
     endLines = renderEnd (length (resultStops result)) (resultEnd result)
     noteLines = unevaluatedNote (resultStops result)
 
 -- | Paths inside the project folder become relative to it.
 relative :: FilePath -> Text -> Text
 relative root = T.replace (T.pack (addTrailingPathSeparator root)) ""
+
+-- | The state of each breakpoint. Without breakpoints, there is no section.
+breakpointSection :: FilePath -> [BreakpointStatus] -> [Text]
+breakpointSection _ [] = []
+breakpointSection root statuses = "Breakpoints:" : map (statusLine' root) statuses ++ [""]
+
+-- | The program output of a snapshot, or of the start of a session. The
+-- 'Bool' says that the session failed before its first stop: in most cases
+-- the program did not start then, so do not say "none" about its output.
+programOutputSection :: Bool -> Text -> [Text]
+programOutputSection failedBeforeFirstStop output
+  | not (T.null output) = outputSection "Program output" output
+  | failedBeforeFirstStop = []
+  | otherwise = ["Program output: none", ""]
+
+outputSection :: Text -> Text -> [Text]
+outputSection title output = (title <> ":") : map (indent "  ") (textLines output) ++ [""]
+
+isFailure :: End -> Bool
+isFailure (EndLoadFailed _) = True
+isFailure (EndFailed _) = True
+isFailure _ = False
 
 unevaluatedNote :: [Stop] -> [Text]
 unevaluatedNote stops
@@ -56,16 +67,16 @@ unevaluatedNote stops
 -- | The text of an answer of a session. The program output is the output
 -- since the last answer.
 renderSessionReply :: Reply -> Text
-renderSessionReply (NoSession Nothing) = "There is no open session. Start a session first.\n"
-renderSessionReply (NoSession (Just idle)) =
-  "There is no open session. The last session ended after "
-    <> duration idle
-    <> " without a call. Start a new session.\n"
+renderSessionReply (NoSession exit) =
+  "There is no open session. " <> case exit of
+    ExitEnded -> "Start a session first.\n"
+    ExitIdle idle -> "The last session ended after " <> duration idle <> " without a call. Start a new session.\n"
+    ExitFailed problem -> "The last session failed: " <> problem <> ". Start a new session.\n"
 renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines answer))
   where
     -- The note about _ comes only in the first answer, not after each stop.
     answerLines (Started statuses outcome output) =
-      breakpointLines statuses ++ outcomeLines outcome (startOutput outcome output) ++ note outcome
+      breakpointSection root statuses ++ outcomeLines outcome (startOutput outcome output) ++ note outcome
     answerLines (Moved outcome output) = outcomeLines outcome (newOutput output)
     answerLines (Evaluated values) = "Expressions:" : concatMap (indentBlock "  " . valueText) values
     answerLines (BreakpointsSet []) = ["Breakpoints: none"]
@@ -74,9 +85,6 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
       ["The program runs, so there is no stop. Step to wait for a stop, or end the session."]
     answerLines (EndedOnRequest output) =
       newOutput output ++ ["End: mistnet ended the session. The program did not finish."]
-
-    breakpointLines [] = []
-    breakpointLines statuses = "Breakpoints:" : map (statusLine' root) statuses ++ [""]
 
     note (OutcomeStop _ stop) = unevaluatedNote [stop]
     note _ = []
@@ -93,18 +101,13 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
     outcomeLines (OutcomeEnd end) output = output ++ renderEnd 0 end ++ ["The session is over."]
 
     -- The first answer shows the output as a snapshot does.
-    startOutput outcome output
-      | T.null output && failed outcome = []
-      | T.null output = ["Program output: none", ""]
-      | otherwise = "Program output:" : map (indent "  ") (textLines output) ++ [""]
-    failed (OutcomeEnd (EndLoadFailed _)) = True
-    failed (OutcomeEnd (EndFailed _)) = True
-    failed _ = False
+    startOutput (OutcomeEnd end) = programOutputSection (isFailure end)
+    startOutput _ = programOutputSection False
 
     -- Later answers show only new output.
     newOutput output
       | T.null output = []
-      | otherwise = "New program output:" : map (indent "  ") (textLines output) ++ [""]
+      | otherwise = outputSection "New program output" output
 
 -- | A time in minutes when it is a whole number of minutes, else in seconds.
 duration :: Seconds -> Text

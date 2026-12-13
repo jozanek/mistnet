@@ -152,7 +152,9 @@ PATH than your shell. If it cannot find mistnet or hdb, give the full path in
   0.15.0.0 listens on all network interfaces (0.0.0.0), and a connected
   client can run any code. mistnet starts hdb with `DAP_HOST=127.0.0.1`,
   so hdb listens only on the local machine. Other processes on the same
-  machine can still connect during a session.
+  machine can still connect while hdb runs. For a snapshot, that is a few
+  seconds. A session of the MCP server keeps hdb running until the session
+  ends.
 - mistnet does not announce `runInTerminal` support. With it, hdb opens
   more ports, on all interfaces.
 - mistnet itself listens on no port. The MCP server uses stdio.

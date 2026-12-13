@@ -35,6 +35,9 @@ mcpArgumentTests =
     , testCase "an action that is not a choice" $
         callTool "session_step" [("action", toJSON ("step_out" :: Text))]
           >>= expectToolError "mistnet: the argument action must be the string continue, next or step_in, not \"step_out\""
+    , testCase "a required argument that is missing" $
+        callTool "session_step" []
+          >>= expectToolError "mistnet: the argument action is missing. It must be the string continue, next or step_in"
     , testCase "every argument of every input schema has a message" $ do
         arguments <- toolArguments
         assertBool "the input schemas have no arguments" (not (null arguments))

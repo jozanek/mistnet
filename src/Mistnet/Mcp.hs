@@ -26,6 +26,15 @@ import Mistnet.Mcp.Tool
 import Mistnet.Options
 import Mistnet.Render (renderSessionReply, renderSnapshot)
 import Mistnet.Session
+  ( Sessions
+  , closeSessions
+  , endSession
+  , evaluateInSession
+  , newSessions
+  , setSessionBreakpoints
+  , startSession
+  , stepSession
+  )
 import Mistnet.Snapshot
 
 runMcpServer :: IO ()
@@ -108,30 +117,36 @@ toolOptions project entry args breakpoints exceptions expressions stops timeout 
     toExceptionStops Uncaught = UncaughtExceptions
     toExceptionStops All = AllExceptions
 
--- | An argument of the wrong type gives a tool error, not a protocol error
--- (MCP 2025-11-25, "Error Handling"). The client then shows the message to
--- the agent, and the agent can correct the call. The message says what the
--- input schema of the tool expects.
+-- | An argument of the wrong type, or a missing argument, gives a tool
+-- error, not a protocol error (MCP 2025-11-25, "Error Handling"). The client
+-- then shows the message to the agent, and the agent can correct the call.
+-- The message says what the input schema of the tool expects.
 explainArguments :: ToolListHandler -> ToolCallHandler -> ToolCallHandler
 explainArguments listTools callTool context name arguments =
   callTool context name arguments >>= \case
-    Left (InvalidParams problem) -> do
+    Left (InvalidParams problem) -> explain problem
+    Left (MissingRequiredParams problem) -> explain problem
+    result -> pure result
+  where
+    explain problem = do
       definitions <- listTools context
       let inputSchema = toolDefinitionInputSchema <$> find ((== name) . toolDefinitionName) definitions
       pure (Right (Complete (toolError ("mistnet: " <> argumentProblem inputSchema arguments problem))))
-    result -> pure result
 
--- | The message for an argument that the library cannot read. The message
--- of the library starts with the name of the argument: @field 'NAME': @.
--- When the name or its type is not known, the message of the library stays.
+-- | The message for an argument that the library cannot read, or that is
+-- missing. The message of the library starts with the name of the argument:
+-- @field 'NAME'@. When the name or its type is not known, the message of
+-- the library stays.
 argumentProblem :: Maybe Schema -> Map Text Value -> Text -> Text
 argumentProblem inputSchema arguments problem = fromMaybe problem $ do
   name <- T.takeWhile (/= '\'') <$> T.stripPrefix "field '" problem
   Schema _ (SchemaObject properties _) <- inputSchema
   Schema _ shape <- lookup name properties
   expected <- describeShape shape
-  given <- Map.lookup name arguments
-  pure ("the argument " <> name <> " must be " <> expected <> ", not " <> TL.toStrict (encodeToLazyText given))
+  pure $ case Map.lookup name arguments of
+    Just given ->
+      "the argument " <> name <> " must be " <> expected <> ", not " <> TL.toStrict (encodeToLazyText given)
+    Nothing -> "the argument " <> name <> " is missing. It must be " <> expected
 
 describeShape :: SchemaType -> Maybe Text
 describeShape = \case

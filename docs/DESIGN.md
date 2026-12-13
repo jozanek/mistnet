@@ -77,8 +77,10 @@ once. When hdb sends `terminated`, a wait for a reply ends at once.
 A session uses the same steps 1 to 8 as a snapshot, and then it waits for
 calls. Each session runs in a thread of its own (`Mistnet.Session`). That
 thread holds hdb, and its cleanup code stops hdb (step 10). The calls reach
-it through a mailbox. There is one session at a time: a new start ends the
-open session first.
+it through a mailbox, one at a time. There is one session at a time: a new
+start ends the open session first. To end a session from outside, mistnet
+throws an exception to its thread. This works in every state of the
+thread, also while hdb loads the project or the program runs.
 
 - **Step:** `continue`, `next` or `stepIn` with the thread of the last
   `stopped` event, then a wait as in step 8. After a stop timeout the
@@ -95,7 +97,12 @@ open session first.
   the session fails, at the end of stdin (`runMcpServer` ends the open
   session before it returns), and on SIGTERM or SIGINT (the session thread
   is registered with `stopOnSignal`). An answer that ends the session goes
-  out after hdb has stopped.
+  out after hdb has stopped. A later call says how the last session ended:
+  after the idle time, or with a failure and its text.
+- **Cancel:** an MCP client can cancel a call. The library then stops the
+  thread of the call with an exception. A cancelled `session_start` ends
+  its session, because no later call would use it. After another cancelled
+  call, the session stays open, and the session thread finishes its work.
 - **No step out.** hdb 0.15.0.0 answers `stepOut`, but in IO code it does
   not stop in the caller: it runs to the next breakpoint or to the end. The
   stack showed only the top frame in every check. So mistnet offers no step
@@ -122,8 +129,8 @@ CONDITION]`.
   of `snapshot` without `stops`), `session_step` (`action`: `continue`,
   `next` or `step_in`), `session_evaluate` (`expressions`),
   `session_breakpoints` (`breakpoints`) and `session_end`.
-  An argument of the wrong type gives a tool error (`isError: true`), not
-  a JSON-RPC error, as MCP 2025-11-25 asks. Then the agent sees the
+  An argument of the wrong type, or a missing argument, gives a tool error
+  (`isError: true`), not a JSON-RPC error, as MCP 2025-11-25 asks. Then the agent sees the
   message and can correct the call. The message names the type that the
   input schema expects.
 - **Same help:** the description of the `snapshot` tool has the same facts

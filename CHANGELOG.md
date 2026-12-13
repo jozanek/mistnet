@@ -25,8 +25,8 @@
   There is one session at a time. It ends after 10 minutes without a call,
   when the program finishes, and at the end of stdin. The CLI has no
   session.
-- The MCP tool answers an argument of the wrong type with a tool error
-  (`isError: true`), not with a JSON-RPC error. The message says what the
+- The MCP tools answer an argument of the wrong type, or a missing
+  argument, with a tool error (`isError: true`), not with a JSON-RPC error. The message says what the
   input schema expects, for example
   `the argument stops must be an integer, not [1]`.
 
