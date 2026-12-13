@@ -5,6 +5,7 @@
 module ClientTests (clientTests) where
 
 import Control.Exception (bracket, finally)
+import Control.Monad (unless)
 import Data.Aeson (Value (..), object, (.=))
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -76,7 +77,7 @@ launchArguments root entry =
 waitForTerminated :: Client -> IO ()
 waitForTerminated client = do
   event <- nextEvent client 60 >>= orFailWith
-  if eventName event == "terminated" then pure () else waitForTerminated client
+  unless (eventName event == "terminated") (waitForTerminated client)
 
 orFail :: Either Text a -> IO a
 orFail = either (assertFailure . T.unpack) pure
