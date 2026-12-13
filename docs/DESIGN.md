@@ -1,9 +1,9 @@
 # mistnet design
 
-This file describes the core (the DAP client and the one-shot `snapshot`)
-and its two interfaces, the CLI and the MCP server. Both interfaces call the
-same core and print the same text. All text output is in
-`Mistnet.Render`.
+This file describes the core (the DAP client, the one-shot `snapshot` and
+the debug session with state) and its two interfaces, the CLI and the MCP
+server. Both interfaces call the same core and print the same text. All
+text output is in `Mistnet.Render`.
 
 ## Modules
 
@@ -14,11 +14,12 @@ same core and print the same text. All text output is in
 | `Mistnet.Dap.Client` | The TCP connection, a reader thread, requests, events, output and the trace file. |
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
 | `Mistnet.Signals` | Stop hdb when SIGTERM or SIGINT stops mistnet. |
-| `Mistnet.Snapshot` | One snapshot session: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. |
-| `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`. |
+| `Mistnet.Snapshot` | One snapshot session: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. Also the parts of a session (start hdb, set up, wait, inspect, resume, evaluate, replace breakpoints), which `Mistnet.Session` uses too. |
+| `Mistnet.Session` | The debug session with state: one thread per session, its mailbox, and the idle time. |
+| `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. |
 | `Mistnet.Options` | Check the input of both interfaces, and build the request. Also the breakpoint syntax. |
 | `Mistnet.Cli` | The command line: `mistnet snapshot` and `mistnet mcp`. |
-| `Mistnet.Mcp`, `Mistnet.Mcp.Tool` | The MCP server and its one tool, `snapshot`. |
+| `Mistnet.Mcp`, `Mistnet.Mcp.Tool` | The MCP server and its tools: `snapshot` and the five session tools. |
 
 ## A snapshot, step by step
 
@@ -69,6 +70,43 @@ once. When hdb sends `terminated`, a wait for a reply ends at once.
 | Other requests | 30 s |
 | `disconnect` | 2 s |
 | hdb exit after SIGTERM | 2 s, then SIGKILL |
+| A session without a call | 600 s, then the session ends |
+
+## A session with state
+
+A session uses the same steps 1 to 8 as a snapshot, and then it waits for
+calls. Each session runs in a thread of its own (`Mistnet.Session`). That
+thread holds hdb, and its cleanup code stops hdb (step 10). The calls reach
+it through a mailbox, one at a time. There is one session at a time: a new
+start ends the open session first. To end a session from outside, mistnet
+throws an exception to its thread. This works in every state of the
+thread, also while hdb loads the project or the program runs.
+
+- **Step:** `continue`, `next` or `stepIn` with the thread of the last
+  `stopped` event, then a wait as in step 8. After a stop timeout the
+  program still runs, and hdb does nothing on `pause`. Then a step sends no
+  request: it only waits again.
+- **Evaluate:** `stackTrace`, then `evaluate` in the top frame. hdb gives
+  the frames new IDs at each stop, also at each `stackTrace` request. An
+  old ID gives no error, only "not in scope". So the session asks for the
+  stack at each call, and the agent never sees a frame ID.
+- **Breakpoints:** `setBreakpoints` with no breakpoints for each file that
+  had breakpoints, then the new ones (as in step 6). Only at a stop: while
+  the program runs, hdb does not answer `setBreakpoints`.
+- **End:** on a call, after the idle time, when the program finishes or
+  the session fails, at the end of stdin (`runMcpServer` ends the open
+  session before it returns), and on SIGTERM or SIGINT (the session thread
+  is registered with `stopOnSignal`). An answer that ends the session goes
+  out after hdb has stopped. A later call says how the last session ended:
+  after the idle time, or with a failure and its text.
+- **Cancel:** an MCP client can cancel a call. The library then stops the
+  thread of the call with an exception. A cancelled `session_start` ends
+  its session, because no later call would use it. After another cancelled
+  call, the session stays open, and the session thread finishes its work.
+- **No step out.** hdb 0.15.0.0 answers `stepOut`, but in IO code it does
+  not stop in the caller: it runs to the next breakpoint or to the end. The
+  stack showed only the top frame in every check. So mistnet offers no step
+  out.
 
 ## Interfaces
 
@@ -81,18 +119,22 @@ CONDITION]`.
   when the snapshot ran (also after a stop timeout), 1 when mistnet could
   not run the program (for example a compile error, or no hdb), 2 for wrong
   input, 143 after SIGTERM.
-- **MCP:** `mistnet mcp` runs an MCP server on stdio, with one tool,
-  `snapshot`. Its fields are the CLI options that an agent uses: `project`,
-  `entry`, `args`, `breakpoints`, `exceptions` (`none`, `uncaught` or
-  `all`), `expressions`, `stops` and `timeout`. The settings for the
-  operator (`--hdb`, `--load-timeout`, `--trace`) exist only in the CLI.
-  The MCP server takes hdb from PATH and uses the default load timeout.
-  An argument of the wrong type gives a tool error (`isError: true`), not
-  a JSON-RPC error, as MCP 2025-11-25 asks. Then the agent sees the
+- **MCP:** `mistnet mcp` runs an MCP server on stdio. The tool `snapshot`
+  has the CLI options that an agent uses: `project`, `entry`, `args`,
+  `breakpoints`, `exceptions` (`none`, `uncaught` or `all`),
+  `expressions`, `stops` and `timeout`. The settings for the operator
+  (`--hdb`, `--load-timeout`, `--trace`) exist only in the CLI. The MCP
+  server takes hdb from PATH and uses the default load timeout. The
+  session tools exist only in the MCP server: `session_start` (the fields
+  of `snapshot` without `stops`), `session_step` (`action`: `continue`,
+  `next` or `step_in`), `session_evaluate` (`expressions`),
+  `session_breakpoints` (`breakpoints`) and `session_end`.
+  An argument of the wrong type, or a missing argument, gives a tool error
+  (`isError: true`), not a JSON-RPC error, as MCP 2025-11-25 asks. Then the agent sees the
   message and can correct the call. The message names the type that the
   input schema expects.
-- **Same help:** the tool description has the same facts as the skill file
-  for the CLI (`skills/mistnet/SKILL.md`).
+- **Same help:** the description of the `snapshot` tool has the same facts
+  as the skill file for the CLI (`skills/mistnet/SKILL.md`).
 - **Same text:** integration tests run the CLI and the MCP server with the
   request of a core test, and compare the text with its golden file.
 
@@ -168,4 +210,5 @@ The golden files show the exact text:
 
 ## Not done yet
 
-- A session with state (start, continue, step, stop).
+- A session with state in the CLI. It needs a background process that
+  holds hdb between two commands.

@@ -1,0 +1,96 @@
+>> start, with a breakpoint at line 19
+Breakpoints:
+  app/Main.hs:19  verified
+
+Stop 1: breakpoint
+  Stack:
+    Main.outer  app/Main.hs:19:3
+  Locals:
+    _result :: IO Int = <fn> :: IO Int
+    base :: Int = _
+
+Program output:
+  start
+
+The session is open, and the program is stopped.
+
+Note: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it.
+
+>> step_in
+Stop 2: step
+  Stack:
+    Main.outer  app/Main.hs:19:8
+  Locals:
+    _result :: IO Int = <fn> :: IO Int
+    base :: Int = _
+
+The session is open, and the program is stopped.
+
+>> step_in
+Stop 3: step
+  Stack:
+    Main.inner  app/Main.hs:23:11
+  Locals:
+    _result :: IO Int = <fn> :: IO Int
+    x :: Int = _
+
+The session is open, and the program is stopped.
+
+>> evaluate x and show (x + 1)
+Expressions:
+  x :: Int = 30
+  show (x + 1) :: String = "31"
+
+>> next
+Stop 4: step
+  Stack:
+    Main.inner  app/Main.hs:24:3
+  Locals:
+    _result :: IO Int = <fn> :: IO Int
+    x :: Int = 30
+
+The session is open, and the program is stopped.
+
+>> next
+Stop 5: step
+  Stack:
+    Main.inner  app/Main.hs:25:3
+  Locals:
+    _result :: IO Int = <fn> :: IO Int
+    y :: Int = _
+
+The session is open, and the program is stopped.
+
+>> breakpoints: line 12
+Breakpoints:
+  app/Main.hs:12  verified
+
+>> continue
+Stop 6: breakpoint
+  Stack:
+    Main.main  app/Main.hs:12:3
+  Locals:
+    _result :: IO () = <fn> :: IO ()
+    args :: [String] = [...]
+    r :: Int = _
+
+New program output:
+  inner 32
+
+The session is open, and the program is stopped.
+
+>> evaluate r
+Expressions:
+  r :: Int = 33
+
+>> continue
+New program output:
+  33
+  end
+
+End: the program finished.
+The session is over.
+
+>> continue, after the end
+There is no open session. Start a session first.
+

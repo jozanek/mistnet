@@ -94,11 +94,10 @@ the exception, and the session continues.
   [`skills/mistnet/SKILL.md`](skills/mistnet/SKILL.md). It explains the
   flags and how to read the output. Put it where your agent reads skills or
   instructions. mistnet and hdb must be on PATH.
-- **MCP:** `mistnet mcp` runs an MCP server on stdio. It has one tool,
-  `snapshot`. The tool has the options that an agent needs (not
-  `--load-timeout`, `--hdb` and `--trace`), and it prints the same text as
-  the CLI. The server takes hdb from PATH. Many MCP clients read a
-  configuration in this form:
+- **MCP:** `mistnet mcp` runs an MCP server on stdio. Its tool `snapshot`
+  has the options that an agent needs (not `--load-timeout`, `--hdb` and
+  `--trace`), and it prints the same text as the CLI. The server takes hdb
+  from PATH. Many MCP clients read a configuration in this form:
 
   ```json
   {
@@ -111,7 +110,30 @@ the exception, and the session continues.
   }
   ```
 
-The skill file and the tool description give the agent the same facts.
+The skill file and the description of the `snapshot` tool give the agent
+the same facts.
+
+The MCP server also has a debug session with state. Only the MCP server
+has it, not the CLI. A session loads the project once and keeps the program
+stopped between calls, so each later call takes less than a second. hdb
+does all the debugging. The session tools are a front end: mistnet speaks
+DAP to hdb, as an editor does, and keeps hdb and the stopped program
+between the calls of the agent.
+
+- `session_start`: load the project, set the breakpoints, and run the
+  program to its first stop. It has the fields of `snapshot`, without
+  `stops`.
+- `session_step`: go on from the stop with `continue`, `next` (the next
+  line of the same function) or `step_in` (the next place where hdb can
+  stop, also inside a called function). It returns the next stop or the
+  end of the program.
+- `session_evaluate`: evaluate expressions at the stop.
+- `session_breakpoints`: replace all breakpoints, at a stop.
+- `session_end`: end the session, and stop the program and hdb.
+
+There is one session at a time. A session ends after 10 minutes without a
+call, when the program finishes, and when the MCP client closes the
+connection.
 
 A program that starts from an app, for example an editor, can have a shorter
 PATH than your shell. If it cannot find mistnet or hdb, give the full path in
@@ -130,7 +152,9 @@ PATH than your shell. If it cannot find mistnet or hdb, give the full path in
   0.15.0.0 listens on all network interfaces (0.0.0.0), and a connected
   client can run any code. mistnet starts hdb with `DAP_HOST=127.0.0.1`,
   so hdb listens only on the local machine. Other processes on the same
-  machine can still connect during a session.
+  machine can still connect while hdb runs. For a snapshot, that is a few
+  seconds. A session of the MCP server keeps hdb running until the session
+  ends.
 - mistnet does not announce `runInTerminal` support. With it, hdb opens
   more ports, on all interfaces.
 - mistnet itself listens on no port. The MCP server uses stdio.
@@ -140,9 +164,14 @@ tab of this repository. Do not open a public issue for it.
 
 ## Limits
 
-- Each snapshot runs the program from the start. There is no session with
-  state (start, continue, step) yet.
-- Each snapshot loads the whole project again. A small program takes 2 to
+- Each snapshot runs the program from the start. The CLI has no session
+  with state; the MCP server has one (see above).
+- In a session, there is no step out of a function: hdb 0.15.0.0 does not
+  stop in the caller. Set a breakpoint in the caller, and continue. hdb
+  cannot change breakpoints while the program runs, and it cannot pause a
+  program that runs. In every check with hdb 0.15.0.0, the stack showed
+  only the top frame, not the callers.
+- Each snapshot and each session start loads the whole project again. A small program takes 2 to
   4 s. A project with 141 modules took 15 to 18 s. The first load can take
   much longer, for example over a minute: hdb loads all components, with
   the tests and benchmarks, and cabal may have to build their dependencies.

@@ -5,7 +5,8 @@ module RenderTests (renderTests) where
 import Data.ByteString.Lazy qualified as BL
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Mistnet.Render (renderBreakpointSpec, renderSnapshot)
+import Mistnet.Render (renderBreakpointSpec, renderSessionReply, renderSnapshot)
+import Mistnet.Session
 import Mistnet.Snapshot
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.Golden (goldenVsString)
@@ -45,8 +46,37 @@ renderTests =
           @?= "  /work/lib/src/Lib.hs:2  not verified: hdb cannot stop at this line,\
               \ or hdb knows this file by another path. The file is outside the project folder:\
               \ write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
+    , testCase "the answers of a session while the program runs" $ do
+        let stillRuns =
+              "The program did not stop or finish within 60 s. It still runs, and the session is open.\
+              \ Step to wait for a stop, or end the session.\n"
+        session (Started [] (OutcomeRunning 60) "waiting\n") @?= "Program output:\n  waiting\n\n" <> stillRuns
+        session (Moved (OutcomeRunning 60) "") @?= stillRuns
+        session ProgramRuns
+          @?= "The program runs, so there is no stop. Step to wait for a stop, or end the session.\n"
+    , testCase "the answers that end a session" $ do
+        session (Moved (OutcomeEnd (EndFinished (Just 0))) "done\n")
+          @?= "New program output:\n  done\n\nEnd: the program finished with exit code 0.\nThe session is over.\n"
+        session (Started [] (OutcomeEnd (EndLoadFailed "Error: x")) "")
+          @?= "End: hdb could not load the project. Its output:\n  Error: x\nThe session is over.\n"
+        session (EndedOnRequest "")
+          @?= "End: mistnet ended the session. The program did not finish.\n"
+    , testCase "a session without breakpoints says so" $
+        session (BreakpointsSet []) @?= "Breakpoints: none\n"
+    , testCase "a call without an open session says how the last session ended" $ do
+        renderSessionReply (NoSession ExitEnded) @?= "There is no open session. Start a session first.\n"
+        renderSessionReply (NoSession (ExitIdle 600))
+          @?= "There is no open session. The last session ended after 10 minutes without a call.\
+              \ Start a new session.\n"
+        renderSessionReply (NoSession (ExitIdle 90))
+          @?= "There is no open session. The last session ended after 90 seconds without a call.\
+              \ Start a new session.\n"
+        renderSessionReply (NoSession (ExitFailed "hdb: permission denied"))
+          @?= "There is no open session. The last session failed: hdb: permission denied.\
+              \ Start a new session.\n"
     ]
   where
+    session = renderSessionReply . Reply "/work/demo"
     endLine end = last (T.lines (renderSnapshot sample {resultStops = [], resultEnd = end}))
     notVerified file =
       T.lines

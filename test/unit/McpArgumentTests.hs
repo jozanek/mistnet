@@ -9,7 +9,8 @@ import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import MCP.Server
-import Mistnet.Mcp (snapshotTool)
+import Mistnet.Mcp (mcpTools)
+import Mistnet.Session (newSessions)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 
@@ -31,38 +32,51 @@ mcpArgumentTests =
     , testCase "a string for an array" $
         call [("breakpoints", toJSON ("app/Main.hs:5" :: Text))]
           >>= expectToolError "mistnet: the argument breakpoints must be an array of strings, not \"app/Main.hs:5\""
-    , testCase "every argument of the input schema has a message" $ do
-        names <- argumentNames
-        assertBool "the input schema has no arguments" (not (null names))
-        mapM_ checkArgument names
+    , testCase "an action that is not a choice" $
+        callTool "session_step" [("action", toJSON ("step_out" :: Text))]
+          >>= expectToolError "mistnet: the argument action must be the string continue, next or step_in, not \"step_out\""
+    , testCase "a required argument that is missing" $
+        callTool "session_step" []
+          >>= expectToolError "mistnet: the argument action is missing. It must be the string continue, next or step_in"
+    , testCase "every argument of every input schema has a message" $ do
+        arguments <- toolArguments
+        assertBool "the input schemas have no arguments" (not (null arguments))
+        mapM_ (uncurry checkArgument) arguments
     , testCase "an unknown tool stays a protocol error" $ do
-        result <- snd snapshotTool anonymousContext "nosuch" Map.empty
+        result <- callTool "nosuch" []
         case result of
           Left (UnknownTool _) -> pure ()
           other -> assertFailure ("expected UnknownTool, got " ++ show other)
     ]
 
 call :: [(Text, Value)] -> IO (Either Error (Outcome ToolResult))
-call arguments = snd snapshotTool anonymousContext "snapshot" (Map.fromList arguments)
+call = callTool "snapshot"
+
+callTool :: Text -> [(Text, Value)] -> IO (Either Error (Outcome ToolResult))
+callTool name arguments = do
+  sessions <- newSessions 600
+  snd (mcpTools sessions) anonymousContext name (Map.fromList arguments)
 
 expectToolError :: Text -> Either Error (Outcome ToolResult) -> IO ()
 expectToolError message result = result @?= Right (Complete (toolError message))
 
--- | The names of the arguments in the published input schema.
-argumentNames :: IO [Text]
-argumentNames = do
-  definitions <- fst snapshotTool anonymousContext
+-- | Each tool with each argument of its published input schema.
+toolArguments :: IO [(Text, Text)]
+toolArguments = do
+  sessions <- newSessions 600
+  definitions <- fst (mcpTools sessions) anonymousContext
   pure
-    [ name
-    | ToolDefinition {toolDefinitionInputSchema = Schema _ (SchemaObject properties _)} <- definitions
+    [ (toolDefinitionName definition, name)
+    | definition@ToolDefinition {toolDefinitionInputSchema = Schema _ (SchemaObject properties _)} <- definitions
     , (name, _) <- properties
     ]
 
--- | An object is wrong for every argument of the tool.
-checkArgument :: Text -> IO ()
-checkArgument name = do
-  result <- call [(name, object ["x" .= (1 :: Int)])]
+-- | An object is wrong for every argument of the tools.
+checkArgument :: Text -> Text -> IO ()
+checkArgument tool name = do
+  result <- callTool tool [(name, object ["x" .= (1 :: Int)])]
   case result of
     Right (Complete ToolResult {toolResultIsError = True, toolResultContent = [ContentText text]}) ->
       assertBool (T.unpack text) (("mistnet: the argument " <> name <> " must be ") `T.isPrefixOf` text)
-    other -> assertFailure ("expected a tool error for " ++ T.unpack name ++ ", got " ++ show other)
+    other ->
+      assertFailure ("expected a tool error for " ++ T.unpack name ++ " of " ++ T.unpack tool ++ ", got " ++ show other)
