@@ -63,6 +63,14 @@ mcpTests =
                 ]
           text <- expectJust ("the text in " ++ show reply) (parseMaybe contentText reply)
           assertBool (T.unpack text) ("mistnet: cannot read the breakpoint" `T.isPrefixOf` text)
+    , testCase "an argument of the wrong type gives a tool error" $
+        withServer $ \server -> do
+          reply <-
+            call server 2 "tools/call" $
+              object ["name" .= ("snapshot" :: Text), "arguments" .= object ["stops" .= [1 :: Int]]]
+          text <- expectJust ("the text in " ++ show reply) (parseMaybe contentText reply)
+          text @?= "mistnet: the argument stops must be an integer, not [1]"
+          parseMaybe isError reply @?= Just True
     ]
 
 data Server = Server Handle Handle
@@ -128,6 +136,11 @@ contentText = withObject "reply" $ \o -> do
   case content :: [Object] of
     first : _ -> first .: "text"
     [] -> fail "no content"
+
+isError :: Value -> Parser Bool
+isError = withObject "reply" $ \o -> do
+  result <- o .: "result"
+  result .: "isError"
 
 expectJust :: String -> Maybe a -> IO a
 expectJust what = maybe (assertFailure ("cannot read " ++ what)) pure
