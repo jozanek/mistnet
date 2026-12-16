@@ -1,7 +1,7 @@
 cabal-version:      3.8
 name:               mistnet
-version:            0.1.0.0
-synopsis:           Let an agent debug a Haskell program through hdb
+version:            0.2.0.0
+synopsis:          Let an agent debug a Haskell program through hdb
 description:
   mistnet drives hdb, the step-through debugger for GHC, over the Debug
   Adapter Protocol (DAP). It has a CLI and an MCP server. Both call the same
