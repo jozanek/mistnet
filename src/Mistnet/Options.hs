@@ -65,12 +65,13 @@ buildRequest options = do
       entry <- findEntry root (optionsEntry options)
       pure $ do
         entryFile <- entry
+        let defaults = defaultRequest root entryFile
         specs <- traverse parseBreakpointSpec (optionsBreakpoints options)
-        stops <- atLeastOne "the number of stops" 1 (optionsStops options)
-        stopTimeout <- atLeastOne "the timeout" 60 (optionsTimeout options)
-        loadTimeout <- atLeastOne "the load timeout" 300 (optionsLoadTimeout options)
+        stops <- atLeastOne "the number of stops" (requestMaxStops defaults) (optionsStops options)
+        stopTimeout <- atLeastOne "the timeout" (requestStopTimeout defaults) (optionsTimeout options)
+        loadTimeout <- atLeastOne "the load timeout" (requestLoadTimeout defaults) (optionsLoadTimeout options)
         pure
-          (defaultRequest root entryFile)
+          defaults
             { requestArgs = optionsArgs options
             , requestBreakpoints = specs
             , requestExceptionStops = optionsExceptions options
