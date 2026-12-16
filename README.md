@@ -111,7 +111,8 @@ the exception, and the session continues.
   ```
 
 The skill file and the description of the `snapshot` tool give the agent
-the same facts.
+the same facts. Only the MCP texts also say when to use a session (see
+below), because the CLI has no session.
 
 The MCP server also has a debug session with state. Only the MCP server
 has it, not the CLI. A session loads the project once and keeps the program
@@ -134,6 +135,11 @@ between the calls of the agent.
 There is one session at a time. A session ends after 10 minutes without a
 call, when the program finishes, and when the MCP client closes the
 connection.
+
+The server instructions and the tool descriptions tell the agent to use
+`snapshot` for one look, and a session when it expects more than one look:
+to try another breakpoint or condition, to evaluate more expressions at the
+same stop, or to step through the code.
 
 A program that starts from an app, for example an editor, can have a shorter
 PATH than your shell. If it cannot find mistnet or hdb, give the full path in

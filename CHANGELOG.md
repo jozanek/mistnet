@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The MCP server instructions and the descriptions of `snapshot` and
+  `session_start` say when to use a session: when the agent expects more
+  than one look at the program. The description of `session_start` also
+  says how to find the right condition for a breakpoint in a session.
 - The skill file and the MCP tool description list more limits: the load
   time, breakpoints only in project modules, the `..` path for a package
   outside the project folder, `build-tool-depends` on an own executable, and

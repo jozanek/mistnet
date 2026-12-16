@@ -134,7 +134,10 @@ CONDITION]`.
   message and can correct the call. The message names the type that the
   input schema expects.
 - **Same help:** the description of the `snapshot` tool has the same facts
-  as the skill file for the CLI (`skills/mistnet/SKILL.md`).
+  as the skill file for the CLI (`skills/mistnet/SKILL.md`). Only the MCP
+  texts (the server instructions and the descriptions of `snapshot` and
+  `session_start`) also say when to use a session: for more than one look
+  at the program. The skill file does not, because the CLI has no session.
 - **Same text:** integration tests run the CLI and the MCP server with the
   request of a core test, and compare the text with its golden file.
 

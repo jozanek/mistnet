@@ -47,9 +47,13 @@ runMcpServer = do
       { serverName = "mistnet"
       , serverVersion = "0.1.0.0"
       , serverInstructions =
-          "Use the snapshot tool to run a Haskell program under hdb, the debugger for GHC, "
-            <> "and to see the stack, the local variables and the values of expressions. "
-            <> "Use the session tools to keep the program stopped between calls."
+          "Debug a Haskell program with hdb, the debugger for GHC: "
+            <> "see the stack, the local variables and the values of expressions at a breakpoint or at an exception. "
+            <> "Use the snapshot tool for one look: one call runs the program to its stops, and then the session ends. "
+            <> "Use session_start when you expect more than one look: to try another breakpoint or condition, "
+            <> "to evaluate more expressions at the same stop, or to step through the code. "
+            <> "A session loads the project once, and each later call takes less than a second. "
+            <> "A load of a large project can take 10 seconds or more."
       }
     noHandlers {tools = Just (mcpTools sessions)}
     `finally` closeSessions sessions
