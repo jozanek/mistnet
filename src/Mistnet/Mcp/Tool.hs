@@ -51,7 +51,9 @@ data Tool
 
 -- | The description of the snapshot tool has the same facts as the skill
 -- file of the CLI (skills/mistnet/SKILL.md), so that an agent gets the same
--- help through both interfaces. A field has one description in all tools.
+-- help through both interfaces. Only the advice to use a session for more
+-- than one look is not in the skill file, because the CLI has no session.
+-- A field has one description in all tools.
 toolDescriptions :: [(String, String)]
 toolDescriptions =
   [ ("Snapshot", snapshotDescription)
@@ -75,12 +77,16 @@ sessionStartDescription :: String
 sessionStartDescription =
   unwords
     [ "Start a debug session with hdb, the debugger for GHC."
+    , "Use it instead of snapshot when you expect more than one look at the program."
     , "A session loads the project once. The program stays stopped between calls,"
     , "so each later call takes less than a second, not a new load of the project."
     , "This call loads the project, sets the breakpoints, runs the program to its first stop,"
     , "and returns the stop as the snapshot tool does."
     , "The fields mean the same as in the snapshot tool. The expressions are evaluated at each stop."
     , "Then use session_step, session_evaluate, session_breakpoints and session_end."
+    , "\n\nTo find the right condition for a breakpoint: start without a condition,"
+    , "look at the values with session_evaluate, replace the breakpoint with one that has the condition"
+    , "(session_breakpoints), and continue with session_step."
     , "\n\nThere is one session at a time: a new session_start ends the open session."
     , "A session ends after 10 minutes without a call, and when the program finishes."
     , "The program runs only once in a session: to see an earlier place again, start a new session."
@@ -134,6 +140,10 @@ snapshotDescription =
     , "One call runs the program once: it stops at the breakpoints or at exceptions,"
     , "and returns the stack, the local variables and the values of your expressions at each stop."
     , "Then the session ends."
+    , "\n\nUse snapshot for one look. Each call loads the whole project again."
+    , "When you expect more than one look, use session_start instead:"
+    , "for example, to try another breakpoint or condition, to evaluate more expressions at the same stop,"
+    , "or to step through the code."
     , "\n\nA breakpoint has the form FILE:LINE [skip N] [if CONDITION], for example"
     , "\"src/Main.hs:12\" or \"src/Main.hs:12 skip 2 if n > 3\"."
     , "FILE is relative to the project folder, or an absolute path. \"skip N\" skips the first N hits."
