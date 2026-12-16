@@ -377,12 +377,10 @@ resume client seconds how thread = do
 -- only "not in scope". So ask for the stack first.
 evaluateAtStop :: Client -> Int -> [Text] -> IO [(Text, Either Text EvaluateResult)]
 evaluateAtStop client thread expressions = do
-  frames <- query client "stackTrace" (object ["threadId" .= thread]) (fieldOf "stackFrames")
+  frames <- stackOf client thread
   case frames of
     Left problem -> pure [(expression, Left problem) | expression <- expressions]
-    Right list ->
-      forM expressions $ \expression ->
-        (,) expression <$> evaluateIn client (frameId <$> listToMaybe list) expression
+    Right list -> evaluateAll client (frameId <$> listToMaybe list) expressions
 
 -- | Replace the breakpoints at a stop. Remove the breakpoints of the old
 -- paths, and set the new ones. hdb does not answer while the program runs,
@@ -435,12 +433,11 @@ inspectStop client req body = do
           Just <$> query client "exceptionInfo" (object ["threadId" .= t]) fromBody
     _ -> pure Nothing
   frames <- case thread of
-    Just t -> query client "stackTrace" (object ["threadId" .= t]) (fieldOf "stackFrames")
+    Just t -> stackOf client t
     Nothing -> pure (Left "hdb did not say which thread stopped")
   let top = either (const Nothing) (fmap frameId . listToMaybe) frames
   locals <- maybe (pure (Right [])) (localsOf client) top
-  values <- forM (requestExpressions req) $ \expression ->
-    (,) expression <$> evaluateIn client top expression
+  values <- evaluateAll client top (requestExpressions req)
   pure
     Stop
       { stopReason = stoppedReason body
@@ -448,9 +445,12 @@ inspectStop client req body = do
       , stopFrames = fromRight [] frames
       , stopLocals = fromRight [] locals
       , stopValues = values
-      , stopProblems =
-          lefts [void frames, void locals] ++ maybe [] (lefts . pure . void) exception
+      , stopProblems = lefts ([void frames, void locals] ++ maybeToList (void <$> exception))
       }
+
+-- | The stack of the thread, top frame first.
+stackOf :: Client -> Int -> IO (Either Text [StackFrame])
+stackOf client thread = query client "stackTrace" (object ["threadId" .= thread]) (fieldOf "stackFrames")
 
 -- | The variables of the scopes that hdb marks as cheap, one level deep.
 localsOf :: Client -> Int -> IO (Either Text [Variable])
@@ -462,6 +462,11 @@ localsOf client frame = do
       variables <- forM [s | s <- list, not (scopeExpensive s)] $ \s ->
         query client "variables" (object ["variablesReference" .= scopeReference s]) (fieldOf "variables")
       pure (concat <$> sequence variables)
+
+-- | Evaluate each expression in the frame, one after the other.
+evaluateAll :: Client -> Maybe Int -> [Text] -> IO [(Text, Either Text EvaluateResult)]
+evaluateAll client frame expressions =
+  forM expressions $ \expression -> (,) expression <$> evaluateIn client frame expression
 
 evaluateIn :: Client -> Maybe Int -> Text -> IO (Either Text EvaluateResult)
 evaluateIn client frame expression =
