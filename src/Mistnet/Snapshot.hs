@@ -16,6 +16,7 @@ module Mistnet.Snapshot
   , BreakpointStatus (..)
   , Stop (..)
   , End (..)
+  , isFailure
   , StackFrame (..)
   , Variable (..)
   , EvaluateResult (..)
@@ -160,6 +161,12 @@ data End
     EndLoadFailed Text
   | EndFailed Text
   deriving (Eq, Show)
+
+-- | mistnet could not load the project or run the program.
+isFailure :: End -> Bool
+isFailure (EndLoadFailed _) = True
+isFailure (EndFailed _) = True
+isFailure _ = False
 
 -- | Run one snapshot. hdb stops at the end, also after an exception or a
 -- signal ('stopOnSignal').
