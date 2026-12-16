@@ -7,13 +7,13 @@ module SessionTests (sessionTests) where
 import Control.Concurrent (threadDelay)
 import Control.Exception (finally)
 import Data.Aeson (Value, object, (.=))
-import Data.Aeson.Types (Pair, parseMaybe)
+import Data.Aeson.Types (Pair)
 import Data.ByteString.Lazy qualified as BL
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import McpTests (Server (..), call, contentText, handshake, send)
+import McpTests (Server (..), callTool, handshake, send, toolCall)
 import Mistnet.Render (renderSessionReply)
 import Mistnet.Session
 import Mistnet.Snapshot
@@ -222,22 +222,6 @@ ownHdbs = do
   me <- getProcessID
   (_, out, _) <- readProcessWithExitCode "pgrep" ["-P", show me, "hdb"] ""
   pure (lines out)
-
--- | Call a tool of the MCP server, and return the text of its answer.
-callTool :: Server -> Int -> Text -> [Pair] -> IO Text
-callTool server requestId name arguments = do
-  reply <- call server requestId "tools/call" (object ["name" .= name, "arguments" .= object arguments])
-  maybe (assertFailure ("no text in " ++ show reply)) pure (parseMaybe contentText reply)
-
--- | The request for a tool call, to send it without a wait for the answer.
-toolCall :: Int -> Text -> [Pair] -> Value
-toolCall requestId name arguments =
-  object
-    [ "jsonrpc" .= ("2.0" :: Text)
-    , "id" .= requestId
-    , "method" .= ("tools/call" :: Text)
-    , "params" .= object ["name" .= name, "arguments" .= object arguments]
-    ]
 
 -- | The notification that cancels a request.
 cancelled :: Int -> Value
