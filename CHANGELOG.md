@@ -1,15 +1,24 @@
 # Changelog for mistnet
 
-## Unreleased
+## 0.2.0.0 (2026-12-16)
 
+It works with hdb 0.15.0.0 and GHC 9.14.1 only.
+
+- The MCP server has a debug session with state: the tools
+  `session_start`, `session_step` (`continue`, `next` or `step_in`),
+  `session_evaluate`, `session_breakpoints` and `session_end`. A session
+  loads the project once and keeps the program stopped between calls.
+  There is one session at a time. It ends after 10 minutes without a call,
+  when the program finishes, and at the end of stdin. The CLI has no
+  session.
 - The MCP server instructions and the descriptions of `snapshot` and
   `session_start` say when to use a session: when the agent expects more
   than one look at the program. The description of `session_start` also
   says how to find the right condition for a breakpoint in a session.
-- The skill file and the MCP tool description list more limits: the load
-  time, breakpoints only in project modules, the `..` path for a package
-  outside the project folder, `build-tool-depends` on an own executable, and
-  `show` for a value of a type variable. They give the same facts.
+- The MCP tools answer an argument of the wrong type, or a missing
+  argument, with a tool error (`isError: true`), not with a JSON-RPC error.
+  The message says what the input schema expects, for example
+  `the argument stops must be an integer, not [1]`.
 - When cabal cannot load the project, mistnet prints the cabal output as
   lines. Before, it printed hdb's `CradleError` record on one line.
 - A breakpoint in a package outside the project folder also works with an
@@ -22,17 +31,12 @@
   breakpoint file has a symbolic link or `..`, for example
   `--project /tmp/demo` on macOS. Before, hdb verified no breakpoint
   there.
-- The MCP server has a debug session with state: the tools
-  `session_start`, `session_step` (`continue`, `next` or `step_in`),
-  `session_evaluate`, `session_breakpoints` and `session_end`. A session
-  loads the project once and keeps the program stopped between calls.
-  There is one session at a time. It ends after 10 minutes without a call,
-  when the program finishes, and at the end of stdin. The CLI has no
-  session.
-- The MCP tools answer an argument of the wrong type, or a missing
-  argument, with a tool error (`isError: true`), not with a JSON-RPC error. The message says what the
-  input schema expects, for example
-  `the argument stops must be an integer, not [1]`.
+- The skill file and the MCP tool description list more limits: the load
+  time, breakpoints only in project modules, the `..` path for a package
+  outside the project folder, `build-tool-depends` on an own executable, and
+  `show` for a value of a type variable. They give the same facts.
+- The cabal file has the package metadata and the version bounds of the
+  dependencies.
 
 ## 0.1.0.0 (2026-12-11)
 
