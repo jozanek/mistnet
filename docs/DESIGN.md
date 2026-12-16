@@ -188,8 +188,8 @@ CONDITION]`.
   runs. On SIGINT, GHC throws `UserInterrupt` to the main thread only, but
   the MCP server runs each tool call in its own thread. In both cases hdb
   kept running. So `Mistnet.Signals` handles both signals. It throws an
-  exception to each thread that runs a snapshot, waits until they have
-  stopped hdb, and then stops the main thread. `stopHdb` cannot be stopped
+  exception to each thread that holds hdb (for a snapshot or a session),
+  waits until they have stopped hdb, and then stops the main thread. `stopHdb` cannot be stopped
   halfway. After SIGKILL, hdb still keeps running.
 - **Test programs.** The integration tests run real hdb on the small
   programs in `test/integration/programs/`. Their line numbers matter,
