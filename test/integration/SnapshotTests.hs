@@ -68,6 +68,19 @@ snapshotTests =
               { requestBreakpoints = [breakpointAt "app/Main.hs" 6, breakpointAt (link </> "outside-lib/src/Lib.hs") 4]
               }
         map statusVerified (resultBreakpoints result) @?= [True, True]
+    , testCase "a relative and an absolute path to one file keep all breakpoints" $ do
+        root <- makeAbsolute ("test/integration/programs" </> "counter")
+        let run files =
+              runSnapshot
+                (defaultRequest root "app/Main.hs")
+                  { requestBreakpoints = zipWith breakpointAt files [7, 17]
+                  , requestMaxStops = 4
+                  }
+        same <- run ["app/Main.hs", "app/Main.hs"]
+        mixed <- run ["app/Main.hs", root </> "app/Main.hs"]
+        length (resultStops same) @?= 4
+        map statusVerified (resultBreakpoints mixed) @?= [True, True]
+        resultStops mixed @?= resultStops same
     , testCase "an absolute path outside the project folder works like the path with .." $ do
         root <- makeAbsolute ("test/integration/programs" </> "outside")
         lib <- makeAbsolute ("test/integration/programs" </> "outside-lib/src/Lib.hs")
