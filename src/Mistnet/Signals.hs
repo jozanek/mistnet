@@ -6,8 +6,8 @@
 -- running.
 --
 -- So mistnet handles both signals itself. It throws an exception to every
--- thread that runs a snapshot, and waits until they have stopped hdb. Then
--- it throws the exception to the main thread.
+-- thread that holds hdb (for a snapshot or a session), and waits until they
+-- have stopped hdb. Then it throws the exception to the main thread.
 module Mistnet.Signals
   ( Terminated (..)
   , installSignalHandlers
@@ -40,31 +40,31 @@ instance Exception Terminated where
   toException = asyncExceptionToException
   fromException = asyncExceptionFromException
 
-data Snapshots = Snapshots
-  { snapshotsStopping :: Bool
-  , snapshotsThreads :: Set ThreadId
+data Holders = Holders
+  { holdersStopping :: Bool
+  , holdersThreads :: Set ThreadId
   }
 
--- | The threads that run a snapshot now. The signal handler needs them, and
--- the MCP server gives no other way to reach them.
-snapshots :: TVar Snapshots
-snapshots = unsafePerformIO (newTVarIO (Snapshots False Set.empty))
-{-# NOINLINE snapshots #-}
+-- | The threads that hold hdb now. The signal handler needs them, and the
+-- MCP server gives no other way to reach them.
+holders :: TVar Holders
+holders = unsafePerformIO (newTVarIO (Holders False Set.empty))
+{-# NOINLINE holders #-}
 
--- | Run a snapshot. On SIGTERM or SIGINT, its thread gets the exception of
--- the signal, so that its cleanup code stops hdb. After a signal, a new
--- snapshot does not start.
+-- | Run an action that holds hdb, for a snapshot or a session. On SIGTERM
+-- or SIGINT, its thread gets the exception of the signal, so that its
+-- cleanup code stops hdb. After a signal, a new action does not start.
 stopOnSignal :: IO a -> IO a
 stopOnSignal action = do
   me <- myThreadId
   bracket_ (add me) (remove me) action
   where
     add me = atomically $ do
-      s <- readTVar snapshots
-      when (snapshotsStopping s) (throwSTM Terminated)
-      writeTVar snapshots s {snapshotsThreads = Set.insert me (snapshotsThreads s)}
+      s <- readTVar holders
+      when (holdersStopping s) (throwSTM Terminated)
+      writeTVar holders s {holdersThreads = Set.insert me (holdersThreads s)}
     remove me =
-      atomically (modifyTVar' snapshots (\s -> s {snapshotsThreads = Set.delete me (snapshotsThreads s)}))
+      atomically (modifyTVar' holders (\s -> s {holdersThreads = Set.delete me (holdersThreads s)}))
 
 -- | Handle SIGTERM and SIGINT. Call it first in the main thread.
 installSignalHandlers :: IO ()
@@ -73,17 +73,17 @@ installSignalHandlers = do
   for_ [(sigTERM, toException Terminated), (sigINT, toException UserInterrupt)] $ \(signal, e) ->
     void (installHandler signal (Catch (stopAll mainThread e)) Nothing)
 
--- | Throw the exception to every snapshot thread, and wait at most 10
+-- | Throw the exception to every thread that holds hdb, and wait at most 10
 -- seconds until they have stopped hdb. Then throw it to the main thread,
--- unless the main thread runs a snapshot itself. Later signals do nothing,
--- so that the cleanup can finish.
+-- unless the main thread holds hdb itself (a CLI snapshot). Later signals
+-- do nothing, so that the cleanup can finish.
 stopAll :: ThreadId -> SomeException -> IO ()
 stopAll mainThread e = do
   (first, threads) <- atomically $ do
-    s <- readTVar snapshots
-    writeTVar snapshots s {snapshotsStopping = True}
-    pure (not (snapshotsStopping s), snapshotsThreads s)
+    s <- readTVar holders
+    writeTVar holders s {holdersStopping = True}
+    pure (not (holdersStopping s), holdersThreads s)
   when first $ do
     for_ threads (`throwTo` e)
-    _ <- timeout 10000000 (atomically (readTVar snapshots >>= check . Set.null . snapshotsThreads))
+    _ <- timeout 10000000 (atomically (readTVar holders >>= check . Set.null . holdersThreads))
     unless (mainThread `Set.member` threads) (throwTo mainThread e)

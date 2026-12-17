@@ -8,14 +8,14 @@ module McpTests
   , Server (..)
   , handshake
   , send
-  , call
-  , contentText
+  , callTool
+  , toolCall
   ) where
 
 import Control.Exception (bracket)
 import Control.Monad (void)
 import Data.Aeson (Object, Value, decodeStrict, encode, object, withObject, (.:), (.=))
-import Data.Aeson.Types (Parser, parseMaybe)
+import Data.Aeson.Types (Pair, Parser, parseMaybe)
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.Text (Text)
@@ -41,36 +41,25 @@ mcpTests =
     , testCase "the snapshot tool returns the same text as the core" $ do
         root <- makeAbsolute "test/integration/programs/counter"
         withServer $ \server -> do
-          reply <-
-            call server 2 "tools/call" $
-              object
-                [ "name" .= ("snapshot" :: Text)
-                , "arguments"
-                    .= object
-                      [ "project" .= root
-                      , "breakpoints" .= (["app/Main.hs:17"] :: [Text])
-                      , "expressions" .= (["itemName item", "doubled"] :: [Text])
-                      ]
-                ]
-          text <- expectJust ("the text in " ++ show reply) (parseMaybe contentText reply)
+          text <-
+            callTool
+              server
+              2
+              "snapshot"
+              [ "project" .= root
+              , "breakpoints" .= (["app/Main.hs:17"] :: [Text])
+              , "expressions" .= (["itemName item", "doubled"] :: [Text])
+              ]
           expected <- readFile "test/integration/golden/counter-breakpoint.txt"
           T.unpack text @?= expected
     , testCase "wrong input gives the same message as the CLI" $ do
         root <- makeAbsolute "test/integration/programs/counter"
         withServer $ \server -> do
-          reply <-
-            call server 2 "tools/call" $
-              object
-                [ "name" .= ("snapshot" :: Text)
-                , "arguments" .= object ["project" .= root, "breakpoints" .= (["app/Main.hs"] :: [Text])]
-                ]
-          text <- expectJust ("the text in " ++ show reply) (parseMaybe contentText reply)
+          text <- callTool server 2 "snapshot" ["project" .= root, "breakpoints" .= (["app/Main.hs"] :: [Text])]
           assertBool (T.unpack text) ("mistnet: cannot read the breakpoint" `T.isPrefixOf` text)
     , testCase "an argument of the wrong type gives a tool error" $
         withServer $ \server -> do
-          reply <-
-            call server 2 "tools/call" $
-              object ["name" .= ("snapshot" :: Text), "arguments" .= object ["stops" .= [1 :: Int]]]
+          reply <- call server 2 "tools/call" (toolParams "snapshot" ["stops" .= [1 :: Int]])
           text <- expectJust ("the text in " ++ show reply) (parseMaybe contentText reply)
           text @?= "mistnet: the argument stops must be an integer, not [1]"
           parseMaybe isError reply @?= Just True
@@ -125,6 +114,25 @@ send :: Server -> Value -> IO ()
 send (Server input _) message = do
   BL.hPut input (encode message <> "\n")
   hFlush input
+
+-- | Call a tool, and return the text of its answer.
+callTool :: Server -> Int -> Text -> [Pair] -> IO Text
+callTool server requestId name arguments = do
+  reply <- call server requestId "tools/call" (toolParams name arguments)
+  expectJust ("the text in " ++ show reply) (parseMaybe contentText reply)
+
+-- | The request for a tool call, to send it without a wait for the answer.
+toolCall :: Int -> Text -> [Pair] -> Value
+toolCall requestId name arguments =
+  object
+    [ "jsonrpc" .= ("2.0" :: Text)
+    , "id" .= requestId
+    , "method" .= ("tools/call" :: Text)
+    , "params" .= toolParams name arguments
+    ]
+
+toolParams :: Text -> [Pair] -> Value
+toolParams name arguments = object ["name" .= name, "arguments" .= object arguments]
 
 toolNames :: Value -> Parser [Text]
 toolNames = withObject "reply" $ \o -> do

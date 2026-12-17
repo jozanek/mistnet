@@ -51,11 +51,6 @@ programOutputSection failedBeforeFirstStop output
 outputSection :: Text -> Text -> [Text]
 outputSection title output = (title <> ":") : map (indent "  ") (textLines output) ++ [""]
 
-isFailure :: End -> Bool
-isFailure (EndLoadFailed _) = True
-isFailure (EndFailed _) = True
-isFailure _ = False
-
 unevaluatedNote :: [Stop] -> [Text]
 unevaluatedNote stops
   | any hasUnevaluated stops =
@@ -125,11 +120,11 @@ renderBreakpointSpec spec =
     <> maybe "" (" if " <>) (breakpointCondition spec)
 
 statusLines :: FilePath -> [BreakpointStatus] -> [Text]
-statusLines root statuses = map (statusLine' root statuses) statuses
+statusLines root statuses = map (breakpointStatusLine root statuses) statuses
 
 -- | The line of one breakpoint. The list has all breakpoints of the answer.
-statusLine' :: FilePath -> [BreakpointStatus] -> BreakpointStatus -> Text
-statusLine' root statuses status = "  " <> renderBreakpointSpec (statusSpec status) <> "  " <> describe
+breakpointStatusLine :: FilePath -> [BreakpointStatus] -> BreakpointStatus -> Text
+breakpointStatusLine root statuses status = "  " <> renderBreakpointSpec (statusSpec status) <> "  " <> describe
   where
     describe
       | statusVerified status
@@ -146,13 +141,12 @@ statusLine' root statuses status = "  " <> renderBreakpointSpec (statusSpec stat
     -- file outside the project folder. If hdb verified another breakpoint in
     -- the same file, it knows the file, so the line has no code.
     otherPath
-      | not (outsideProject root file) || fileIsKnown = ""
-      | isAbsolute file =
-          ", or hdb knows this file by another path. The file is outside the project folder:"
-            <> " write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
-      | otherwise =
-          ", or hdb knows this file by another path. The file is outside the project folder:"
-            <> " try its absolute path"
+      | outsideProject root file && not fileIsKnown =
+          ", or hdb knows this file by another path. The file is outside the project folder: " <> otherForm
+      | otherwise = ""
+    otherForm
+      | isAbsolute file = "write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
+      | otherwise = "try its absolute path"
 
 renderStop :: Int -> Stop -> [Text]
 renderStop n stop =

@@ -21,10 +21,9 @@ module SignalTests
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, bracket, try)
 import Control.Monad (filterM, unless, void)
-import Data.Aeson (object, (.=))
+import Data.Aeson ((.=))
 import Data.ByteString qualified as BS
-import Data.Text (Text)
-import McpTests (Server (..), handshake, send)
+import McpTests (Server (..), handshake, send, toolCall)
 import MistnetProcess (mistnetProcess)
 import System.Directory (doesFileExist, makeAbsolute)
 import System.Exit (ExitCode (..))
@@ -98,15 +97,7 @@ mcpToolCall signal expected = do
   withAgent ["mcp"] $ \agent (input, output) -> do
     let server = Server input output
     handshake server
-    send server $
-      object
-        [ "jsonrpc" .= ("2.0" :: Text)
-        , "id" .= (2 :: Int)
-        , "method" .= ("tools/call" :: Text)
-        , "params"
-            .= object
-              ["name" .= ("snapshot" :: Text), "arguments" .= object ["project" .= root, "timeout" .= (120 :: Int)]]
-        ]
+    send server (toolCall 2 "snapshot" ["project" .= root, "timeout" .= (120 :: Int)])
     pid <- agentPid agent
     waitFor "hdb" (not . null <$> childPids pid)
     -- hdb loads the program in a few seconds, so the program may run now.
