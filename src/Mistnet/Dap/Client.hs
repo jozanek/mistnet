@@ -9,13 +9,11 @@ module Mistnet.Dap.Client
   ( Client
   , ClientError (..)
   , OutputLine (..)
-  , Pending
   , Seconds
   , connectClient
   , closeClient
   , request
-  , sendRequest
-  , awaitResponse
+  , disconnect
   , nextEvent
   , outputSoFar
   , describeClientError
@@ -36,7 +34,7 @@ import Control.Concurrent
   )
 import Control.Concurrent.STM
 import Control.Exception (IOException, SomeException, catch, onException, try)
-import Control.Monad (forM_, guard, when)
+import Control.Monad (forM_, guard, void, when)
 import Data.Aeson (Value, eitherDecodeStrict, encode, object, (.=))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -78,9 +76,6 @@ data Client = Client
   , clientTrace :: Maybe (MVar Handle, Double)
   , clientReader :: MVar ThreadId
   }
-
--- | A request that waits for its reply.
-data Pending = Pending Text (TMVar Response)
 
 data ClientError
   = -- | No reply or event in time. The text says what mistnet waited for.
@@ -188,38 +183,43 @@ closeClient c = do
 -- | Send a request, and wait for its reply. A failed reply is an error.
 -- The wait ends early when the debug session ends.
 request :: Client -> Seconds -> Text -> Value -> IO (Either ClientError Value)
-request c seconds command arguments =
-  sendRequest c command arguments >>= either (pure . Left) (awaitResponse c seconds True)
+request c seconds command arguments = exchange c seconds command arguments (endedError c)
 
--- | Send a request. Use 'awaitResponse' to wait for its reply.
-sendRequest :: Client -> Text -> Value -> IO (Either ClientError Pending)
-sendRequest c command arguments = do
+-- | End the debug session and the program: send @disconnect@, and wait at
+-- most 2 s for the reply. After the program ends, hdb still answers, so
+-- this wait does not end when the debug session ends. While the program
+-- runs, hdb does not answer: then the caller must not send it.
+disconnect :: Client -> IO ()
+disconnect c =
+  -- 'retry' never ends the wait: only the reply, a closed connection or
+  -- the timeout do.
+  void (exchange c 2 "disconnect" (object ["restart" .= False, "terminateDebuggee" .= True]) retry)
+
+-- | Send a request, and wait for its reply. A failed reply is an error.
+-- The wait ends early when the connection closes, or when @alsoEnd@ gives
+-- an error.
+exchange ::
+  Client -> Seconds -> Text -> Value -> STM (Either ClientError Response) -> IO (Either ClientError Value)
+exchange c seconds command arguments alsoEnd = do
   seqNo <- nextSeq c
   var <- newEmptyTMVarIO
   atomically (modifyTVar' (clientPending c) (Map.insert seqNo var))
   sent <- try (sendMessage c (requestMessage seqNo command arguments))
   case sent of
-    Right () -> pure (Right (Pending command var))
     Left (e :: IOException) -> do
       atomically (modifyTVar' (clientPending c) (Map.delete seqNo))
       pure (Left (Closed ("sending to hdb failed: " <> tshow e)))
-
--- | Wait for the reply to a request. If the 'Bool' is 'True', the wait also
--- ends when the debug session ends.
-awaitResponse :: Client -> Seconds -> Bool -> Pending -> IO (Either ClientError Value)
-awaitResponse c seconds stopWhenEnded (Pending command var) = do
-  result <-
-    timeout (seconds * 1000000) . atomically $
-      (Right <$> takeTMVar var)
-        `orElse` closedError c
-        `orElse` (if stopWhenEnded then readTVar (clientEnded c) >>= check >> pure (Left Ended) else retry)
-  pure $ case result of
-    Nothing ->
-      Left (TimedOut ("hdb did not answer the " <> command <> " request within " <> tshow seconds <> " s"))
-    Just (Left err) -> Left err
-    Just (Right response)
-      | responseSuccess response -> Right (responseBody response)
-      | otherwise -> Left (Failed command (fromMaybe "no message" (responseMessage response)))
+    Right () -> do
+      result <-
+        timeout (seconds * 1000000) . atomically $
+          (Right <$> takeTMVar var) `orElse` closedError c `orElse` alsoEnd
+      pure $ case result of
+        Nothing ->
+          Left (TimedOut ("hdb did not answer the " <> command <> " request within " <> tshow seconds <> " s"))
+        Just (Left err) -> Left err
+        Just (Right response)
+          | responseSuccess response -> Right (responseBody response)
+          | otherwise -> Left (Failed command (fromMaybe "no message" (responseMessage response)))
 
 -- | Wait for the next event. Output events do not count: see 'outputSoFar'.
 nextEvent :: Client -> Seconds -> IO (Either ClientError Event)
@@ -235,6 +235,9 @@ outputSoFar c = reverse <$> readTVarIO (clientOutput c)
 
 closedError :: Client -> STM (Either ClientError a)
 closedError c = readTVar (clientClosed c) >>= maybe retry (pure . Left . Closed)
+
+endedError :: Client -> STM (Either ClientError a)
+endedError c = readTVar (clientEnded c) >>= check >> pure (Left Ended)
 
 readLoop :: Client -> IO ()
 readLoop c =
