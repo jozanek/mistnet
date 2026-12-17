@@ -46,6 +46,20 @@ renderTests =
           @?= "  /work/lib/src/Lib.hs:2  not verified: hdb cannot stop at this line,\
               \ or hdb knows this file by another path. The file is outside the project folder:\
               \ write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
+    , testCase "a breakpoint that is not verified gets no hint when hdb verified another one in the same file" $ do
+        let lib = "/work/lib/src/Lib.hs"
+            verified file line = BreakpointStatus (breakpointAt file line) True (Just line) Nothing
+            unverified file line = BreakpointStatus (breakpointAt file line) False Nothing Nothing
+        breakpointLines [verified lib 4, unverified lib 2]
+          @?= [ "  /work/lib/src/Lib.hs:4  verified"
+              , "  /work/lib/src/Lib.hs:2  not verified: hdb cannot stop at this line"
+              ]
+        breakpointLines [verified lib 4, unverified "/work/lib/src/Other.hs" 2]
+          @?= [ "  /work/lib/src/Lib.hs:4  verified"
+              , "  /work/lib/src/Other.hs:2  not verified: hdb cannot stop at this line,\
+                \ or hdb knows this file by another path. The file is outside the project folder:\
+                \ write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
+              ]
     , testCase "the answers of a session while the program runs" $ do
         let stillRuns =
               "The program did not stop or finish within 60 s. It still runs, and the session is open.\
@@ -78,6 +92,9 @@ renderTests =
   where
     session = renderSessionReply . Reply "/work/demo"
     endLine end = last (T.lines (renderSnapshot sample {resultStops = [], resultEnd = end}))
+    breakpointLines statuses =
+      take (length statuses) . drop 1 . T.lines $
+        renderSnapshot (SnapshotResult "/work/demo" statuses [] "" (EndFinished Nothing))
     notVerified file =
       T.lines
         ( renderSnapshot
