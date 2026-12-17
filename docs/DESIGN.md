@@ -54,7 +54,9 @@ text output is in `Mistnet.Render`.
 
    Then `continue`, until the stop limit.
 9. `disconnect`, with a wait of 2 seconds. After a stop timeout, skip it:
-   the program still runs, and hdb cannot answer then.
+   the program still runs, and hdb cannot answer then. Also skip it when a
+   step before 8 failed: the program did not start, and after a failed
+   load hdb does not answer.
 10. Stop hdb: SIGTERM, and SIGKILL after 2 seconds. The SIGKILL goes to hdb
     and to every process that hdb started (found with `ps`), also the
     external interpreter that runs the program. The interpreter has its own

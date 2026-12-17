@@ -188,7 +188,8 @@ request c seconds command arguments = exchange c seconds command arguments (ende
 -- | End the debug session and the program: send @disconnect@, and wait at
 -- most 2 s for the reply. After the program ends, hdb still answers, so
 -- this wait does not end when the debug session ends. While the program
--- runs, hdb does not answer: then the caller must not send it.
+-- runs, and after a failed load, hdb does not answer: then the caller must
+-- not send it.
 disconnect :: Client -> IO ()
 disconnect c =
   -- 'retry' never ends the wait: only the reply, a closed connection or

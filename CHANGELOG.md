@@ -6,6 +6,9 @@
   mistnet now keeps the breakpoints of both. Before, hdb kept the
   breakpoints of only one path, and the text still showed all of them as
   `verified`. This holds for `snapshot` and for `session_breakpoints`.
+- A failed load ends about 2 seconds sooner. mistnet no longer sends
+  `disconnect` when the program did not start: after a compile error, hdb
+  does not answer it, and mistnet waited 2 seconds for the reply.
 
 ## 0.2.0.0 (2026-12-16)
 

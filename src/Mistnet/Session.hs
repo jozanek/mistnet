@@ -213,10 +213,11 @@ runSession idle given mailbox first = do
 
     run req client =
       setUp client req >>= \case
+        -- No disconnect: the program did not start, and after a failed load
+        -- hdb does not answer it.
         Left failure -> do
           failure' <- withHdbOutput client failure
           output <- programOutput client
-          disconnect client
           lastAnswer first (Started [] (OutcomeEnd failure') output)
         Right (statuses, paths) -> wait >>= answer (State Nothing 0 0 paths) first (Started statuses)
       where

@@ -205,15 +205,18 @@ runSession :: SnapshotRequest -> Client -> IO SnapshotResult
 runSession req client = do
   configured <- setUp client req
   (statuses, stops, end) <- case configured of
+    -- The program did not start, so there is nothing to disconnect from.
+    -- After a failed load, hdb does not answer a disconnect request either.
+    -- Stopping hdb ends the session.
     Left end -> pure ([], [], end)
     Right (statuses, _) -> do
       (stops, end) <- collectStops client req
+      -- After a timeout the program still runs, and hdb cannot answer a
+      -- disconnect request then. So skip it: stopping hdb ends the session.
+      case end of
+        EndTimeout _ -> pure ()
+        _ -> disconnect client
       pure (statuses, stops, end)
-  -- After a timeout the program still runs, and hdb cannot answer a
-  -- disconnect request then. So skip it: stopping hdb ends the session.
-  case end of
-    EndTimeout _ -> pure ()
-    _ -> disconnect client
   output <- programOutput client
   end' <- withHdbOutput client end
   pure (SnapshotResult (requestProjectRoot req) statuses stops output end')
