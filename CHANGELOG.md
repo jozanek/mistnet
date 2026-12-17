@@ -1,5 +1,12 @@
 # Changelog for mistnet
 
+## Unreleased
+
+- When one run has a relative and an absolute path to the same file,
+  mistnet now keeps the breakpoints of both. Before, hdb kept the
+  breakpoints of only one path, and the text still showed all of them as
+  `verified`. This holds for `snapshot` and for `session_breakpoints`.
+
 ## 0.2.0.0 (2026-12-16)
 
 It works with hdb 0.15.0.0 and GHC 9.14.1 only.
