@@ -35,11 +35,14 @@ text output is in `Mistnet.Render`.
 5. `setExceptionBreakpoints` with `break-on-error`, `break-on-exception`
    or no filter. hdb answers only when it has loaded the project, so this
    request gets the load timeout.
-6. `setBreakpoints`, one request for each file. A condition is the DAP
-   `condition`. "Skip N hits" is the DAP `hitCondition` "N". mistnet sends
-   the path as the user wrote it. If hdb verifies no breakpoint of the
-   file, and the path is absolute, mistnet sends the request again with
-   other forms of the path (see "More paths for a breakpoint").
+6. `setBreakpoints`, one request for each file. A request replaces all
+   breakpoints of its source, so mistnet groups the breakpoints by the real
+   path of the file. A relative and an absolute path to one file go in the
+   same request. A condition is the DAP `condition`. "Skip N hits" is the
+   DAP `hitCondition` "N". mistnet sends the path as the user wrote it. If
+   hdb verifies no breakpoint of the file, mistnet sends the request again
+   with other forms of the paths of the group. An absolute path has more
+   forms than a relative path (see "More paths for a breakpoint").
 7. `configurationDone`.
 8. Wait for `stopped`, `exited` or `terminated` within the stop timeout.
    Other events do not extend it. At each stop:

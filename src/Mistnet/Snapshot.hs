@@ -280,14 +280,21 @@ dap toEnd action = ExceptT (either (Left . toEnd) Right <$> action)
 
 -- | Set the breakpoints of the request. The result has the state of each
 -- breakpoint, and the paths of the files where hdb has breakpoints now.
+--
+-- A @setBreakpoints@ request replaces all breakpoints of its source. So
+-- the breakpoints go in one request for each file, grouped by the real path
+-- of the file. The text of the path can differ: @app/Main.hs@ and its
+-- absolute path name the same file.
 setBreakpoints ::
   (ClientError -> End) -> Client -> SnapshotRequest -> ExceptT End IO ([BreakpointStatus], [FilePath])
 setBreakpoints toEnd client req = do
   let root = requestProjectRoot req
       indexed = zip [0 :: Int ..] (requestBreakpoints req)
-      byFile =
-        Map.toList (Map.fromListWith (flip (++)) [(breakpointFile spec, [(i, spec)]) | (i, spec) <- indexed])
-  answers <- forM byFile $ \(file, entries) -> do
+  keyed <- liftIO $ forM indexed $ \(i, spec) -> do
+    real <- canonicalizePath (root </> breakpointFile spec)
+    pure (real, [(i, spec)])
+  let byFile = Map.elems (Map.fromListWith (flip (++)) keyed)
+  answers <- forM byFile $ \entries -> do
     let send path = do
           body <-
             dap toEnd
@@ -297,7 +304,7 @@ setBreakpoints toEnd client req = do
             (throwE . EndFailed . ("cannot read the reply to setBreakpoints: " <>) . T.pack)
             pure
             (fieldOf "breakpoints" body)
-    paths <- liftIO (breakpointPaths root file)
+    paths <- liftIO (nub . concat <$> mapM (breakpointPaths root . breakpointFile . snd) entries)
     (replies, used) <- firstVerified send Nothing paths
     pure (zipWith status entries (map Just replies ++ repeat Nothing), used)
   pure (map snd (sortOn fst (concatMap fst answers)), mapMaybe snd answers)
