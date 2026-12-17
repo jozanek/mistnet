@@ -37,7 +37,7 @@ relative root = T.replace (T.pack (addTrailingPathSeparator root)) ""
 -- | The state of each breakpoint. Without breakpoints, there is no section.
 breakpointSection :: FilePath -> [BreakpointStatus] -> [Text]
 breakpointSection _ [] = []
-breakpointSection root statuses = "Breakpoints:" : map (statusLine' root) statuses ++ [""]
+breakpointSection root statuses = "Breakpoints:" : statusLines root statuses ++ [""]
 
 -- | The program output of a snapshot, or of the start of a session. The
 -- 'Bool' says that the session failed before its first stop: in most cases
@@ -80,7 +80,7 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
     answerLines (Moved outcome output) = outcomeLines outcome (newOutput output)
     answerLines (Evaluated values) = "Expressions:" : concatMap (indentBlock "  " . valueText) values
     answerLines (BreakpointsSet []) = ["Breakpoints: none"]
-    answerLines (BreakpointsSet statuses) = "Breakpoints:" : map (statusLine' root) statuses
+    answerLines (BreakpointsSet statuses) = "Breakpoints:" : statusLines root statuses
     answerLines ProgramRuns =
       ["The program runs, so there is no stop. Step to wait for a stop, or end the session."]
     answerLines (EndedOnRequest output) =
@@ -124,8 +124,12 @@ renderBreakpointSpec spec =
     <> maybe "" ((" skip " <>) . tshow) (breakpointSkip spec)
     <> maybe "" (" if " <>) (breakpointCondition spec)
 
-statusLine' :: FilePath -> BreakpointStatus -> Text
-statusLine' root status = "  " <> renderBreakpointSpec (statusSpec status) <> "  " <> describe
+statusLines :: FilePath -> [BreakpointStatus] -> [Text]
+statusLines root statuses = map (statusLine' root statuses) statuses
+
+-- | The line of one breakpoint. The list has all breakpoints of the answer.
+statusLine' :: FilePath -> [BreakpointStatus] -> BreakpointStatus -> Text
+statusLine' root statuses status = "  " <> renderBreakpointSpec (statusSpec status) <> "  " <> describe
   where
     describe
       | statusVerified status
@@ -136,11 +140,13 @@ statusLine' root status = "  " <> renderBreakpointSpec (statusSpec status) <> " 
       | otherwise =
           "not verified: " <> fromMaybe ("hdb cannot stop at this line" <> otherPath) (statusMessage status)
     file = breakpointFile (statusSpec status)
+    fileIsKnown = any (\other -> statusVerified other && breakpointFile (statusSpec other) == file) statuses
     -- hdb gives the same answer for a line without code and for a file that
     -- it knows by another path (hdb issue #422). This happens only for a
-    -- file outside the project folder.
+    -- file outside the project folder. If hdb verified another breakpoint in
+    -- the same file, it knows the file, so the line has no code.
     otherPath
-      | not (outsideProject root file) = ""
+      | not (outsideProject root file) || fileIsKnown = ""
       | isAbsolute file =
           ", or hdb knows this file by another path. The file is outside the project folder:"
             <> " write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
