@@ -63,7 +63,8 @@ text output is in `Mistnet.Render`.
 ## Timeouts
 
 Every wait has a timeout. When the connection closes, every wait ends at
-once. When hdb sends `terminated`, a wait for a reply ends at once.
+once. When hdb sends `terminated`, a wait for a reply ends at once, except
+the wait for the reply to `disconnect`.
 
 | Wait | Time |
 |---|---|

@@ -35,7 +35,6 @@ module Mistnet.Snapshot
   , resume
   , evaluateAtStop
   , replaceBreakpoints
-  , disconnect
   , programOutput
   , withHdbOutput
 
@@ -251,16 +250,15 @@ isProgramOutput line = outputLineCategory line `elem` [Just "stdout", Just "stde
 -- breakpoints now.
 setUp :: Client -> SnapshotRequest -> IO (Either End ([BreakpointStatus], [FilePath]))
 setUp client req = runExceptT $ do
-  _ <- dap setUpEnd (request client 30 "initialize" initializeArguments)
-  launch <- dap setUpEnd (sendRequest client "launch" (launchArguments req))
-  _ <- dap setUpEnd (awaitResponse client loadTime True launch)
+  _ <- dap setUpEnd (request client replyTimeout "initialize" initializeArguments)
+  _ <- dap setUpEnd (request client loadTime "launch" (launchArguments req))
   waitForInitialized
   _ <-
     dap loadEnd
       $ request client loadTime "setExceptionBreakpoints"
       $ object ["filters" .= exceptionFilters (requestExceptionStops req)]
   set <- setBreakpoints setUpEnd client req
-  _ <- dap setUpEnd (request client 30 "configurationDone" Null)
+  _ <- dap setUpEnd (request client replyTimeout "configurationDone" Null)
   pure set
   where
     loadTime = requestLoadTimeout req
@@ -305,7 +303,7 @@ setBreakpoints toEnd client req = do
     let send path = do
           body <-
             dap toEnd
-              $ request client 30 "setBreakpoints"
+              $ request client replyTimeout "setBreakpoints"
               $ setBreakpointsArguments path (map snd entries)
           either
             (throwE . EndFailed . ("cannot read the reply to setBreakpoints: " <>) . T.pack)
@@ -367,7 +365,7 @@ data Resume
 -- stop or the end within the timeout.
 resume :: Client -> Seconds -> Resume -> Int -> IO Wait
 resume client seconds how thread = do
-  sent <- request client 30 command (object ["threadId" .= thread])
+  sent <- request client replyTimeout command (object ["threadId" .= thread])
   case sent of
     -- The program ended at once. The terminated event waits in the queue.
     Left Ended -> waitForStop client seconds
@@ -396,7 +394,7 @@ replaceBreakpoints ::
   Client -> SnapshotRequest -> [FilePath] -> [BreakpointSpec] -> IO (Either End ([BreakpointStatus], [FilePath]))
 replaceBreakpoints client req oldPaths specs = runExceptT $ do
   forM_ oldPaths $ \path ->
-    dap failure (request client 30 "setBreakpoints" (setBreakpointsArguments path []))
+    dap failure (request client replyTimeout "setBreakpoints" (setBreakpointsArguments path []))
   setBreakpoints failure client req {requestBreakpoints = specs}
   where
     failure = EndFailed . describeClientError
@@ -487,15 +485,15 @@ evaluateIn client frame expression =
 -- | Send a request, and decode its reply.
 query :: Client -> Text -> Value -> (Value -> Either String a) -> IO (Either Text a)
 query client command arguments decode = do
-  reply <- request client 30 command arguments
+  reply <- request client replyTimeout command arguments
   pure $ case reply of
     Left err -> Left (describeClientError err)
     Right body -> either (Left . (("cannot read the reply to " <> command <> ": ") <>) . T.pack) Right (decode body)
 
-disconnect :: Client -> IO ()
-disconnect client = do
-  sent <- sendRequest client "disconnect" (object ["restart" .= False, "terminateDebuggee" .= True])
-  either (const (pure ())) (void . awaitResponse client 2 False) sent
+-- | The wait for the reply to a request that has no timeout of its own.
+-- The project load and @disconnect@ have their own timeouts.
+replyTimeout :: Seconds
+replyTimeout = 30
 
 initializeArguments :: Value
 initializeArguments =

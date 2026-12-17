@@ -30,9 +30,7 @@ clientTests =
             client <- connectClient Nothing (hdbPort p) 10 (hdbRunning p) >>= orFail
             flip finally (closeClient client) $ do
               _ <- request client 10 "initialize" initializeArguments >>= orFailWith
-              launch <-
-                sendRequest client "launch" (launchArguments root "app/Main.hs") >>= orFailWith
-              _ <- awaitResponse client 60 True launch >>= orFailWith
+              _ <- request client 60 "launch" (launchArguments root "app/Main.hs") >>= orFailWith
               initialized <- nextEvent client 60 >>= orFailWith
               eventName initialized @?= "initialized"
               _ <-
