@@ -11,10 +11,9 @@ module Mistnet.Render
   , renderBreakpointSpec
   ) where
 
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Mistnet.Dap.Client (Seconds)
 import Mistnet.Session
 import Mistnet.Snapshot
 import System.FilePath (addTrailingPathSeparator, isAbsolute)
@@ -57,7 +56,7 @@ unevaluatedNote stops
       ["", "Note: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it."]
   | otherwise = []
   where
-    hasUnevaluated stop = any ((== "_") . variableValue) (stopLocals stop)
+    hasUnevaluated stop = any (isNothing . localValue) (stopLocals stop)
 
 -- | The text of an answer of a session. The program output is the output
 -- since the last answer.
@@ -153,7 +152,7 @@ renderStop n stop =
   ("Stop " <> tshow n <> ": " <> stopReason stop)
     : exceptionLines (stopException stop)
     ++ section "Stack" (map frameText (stopFrames stop))
-    ++ section "Locals" (map variableText (stopLocals stop))
+    ++ section "Locals" (map localText (stopLocals stop))
     ++ (if null (stopValues stop) then [] else section "Expressions" (map valueText (stopValues stop)))
     ++ map ("  Problem: " <>) (stopProblems stop)
     ++ [""]
@@ -181,7 +180,7 @@ indent prefix line
   | T.null line = ""
   | otherwise = prefix <> line
 
-frameText :: StackFrame -> [Text]
+frameText :: Frame -> [Text]
 frameText frame =
   [ frameName frame
       <> "  "
@@ -191,18 +190,18 @@ frameText frame =
       <> tshow (frameColumn frame)
   ]
 
-variableText :: Variable -> [Text]
-variableText v =
-  textLines (variableName v <> maybe "" (" :: " <>) (variableType v) <> " = " <> variableValue v)
+-- | A value that the program has not evaluated yet shows as @_@.
+localText :: Local -> [Text]
+localText local =
+  textLines (localName local <> maybe "" (" :: " <>) (localType local) <> " = " <> fromMaybe "_" (localValue local))
 
-valueText :: (Text, Either Text EvaluateResult) -> [Text]
-valueText (expression, Left problem) =
-  textLines (expression <> ": mistnet could not evaluate it: " <> problem)
-valueText (expression, Right (EvaluateResult value valueType)) =
-  textLines $ case valueType of
-    Just "SomeException" -> expression <> ": the evaluation threw an exception: " <> value
-    Just t | not (T.null t) -> expression <> " :: " <> t <> " = " <> value
-    _ -> expression <> ": " <> value
+valueText :: (Text, Evaluation) -> [Text]
+valueText (expression, evaluation) =
+  textLines $ case evaluation of
+    CouldNotEvaluate problem -> expression <> ": mistnet could not evaluate it: " <> problem
+    Threw exception -> expression <> ": the evaluation threw an exception: " <> exception
+    Typed value valueType -> expression <> " :: " <> valueType <> " = " <> value
+    Untyped value -> expression <> ": " <> value
 
 renderEnd :: Int -> End -> [Text]
 renderEnd stops end = case end of

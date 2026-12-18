@@ -8,6 +8,7 @@ module Mistnet.Snapshot
     SnapshotRequest (..)
   , BreakpointSpec (..)
   , ExceptionStops (..)
+  , Seconds
   , defaultRequest
   , breakpointAt
 
@@ -17,9 +18,9 @@ module Mistnet.Snapshot
   , Stop (..)
   , End (..)
   , isFailure
-  , StackFrame (..)
-  , Variable (..)
-  , EvaluateResult (..)
+  , Frame (..)
+  , Local (..)
+  , Evaluation (..)
   , ExceptionInfo (..)
 
     -- * Running
@@ -42,6 +43,10 @@ module Mistnet.Snapshot
   , outsideProject
   , breakpointPaths
   , pathThroughProject
+
+    -- * hdb's answers in mistnet's types
+  , fromVariable
+  , fromEvaluateResult
   ) where
 
 import Control.Exception (bracket, finally)
@@ -57,7 +62,8 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
 import Mistnet.Dap.Client
-import Mistnet.Dap.Message
+import Mistnet.Dap.Message hiding (EvaluateResult (..), StackFrame (..), Variable (..))
+import Mistnet.Dap.Message qualified as Dap
 import Mistnet.Hdb
 import Mistnet.Signals (stopOnSignal)
 import System.Directory (canonicalizePath)
@@ -140,13 +146,70 @@ data BreakpointStatus = BreakpointStatus
 data Stop = Stop
   { stopReason :: Text
   , stopException :: Maybe ExceptionInfo
-  , stopFrames :: [StackFrame]
-  , stopLocals :: [Variable]
-  , stopValues :: [(Text, Either Text EvaluateResult)]
+  , stopFrames :: [Frame]
+  -- ^ The stack, top frame first.
+  , stopLocals :: [Local]
+  , stopValues :: [(Text, Evaluation)]
+  -- ^ Each expression of the request, and its result.
   , stopProblems :: [Text]
   -- ^ What mistnet could not get at this stop.
   }
   deriving (Eq, Show)
+
+-- | A frame of the stack. It has no frame ID: hdb gives the frames new IDs
+-- at each stop, and an old ID gives "not in scope" without an error. So
+-- the ID stays in the core.
+data Frame = Frame
+  { frameName :: Text
+  , framePath :: Maybe FilePath
+  , frameLine :: Int
+  , frameColumn :: Int
+  }
+  deriving (Eq, Show)
+
+-- | A local variable at a stop.
+data Local = Local
+  { localName :: Text
+  , localType :: Maybe Text
+  , localValue :: Maybe Text
+  -- ^ 'Nothing' when the program has not evaluated the value yet.
+  }
+  deriving (Eq, Show)
+
+-- | The result of an expression.
+data Evaluation
+  = -- | mistnet got no result. The text says why.
+    CouldNotEvaluate Text
+  | -- | The evaluation threw an exception. The text describes it.
+    Threw Text
+  | -- | A value, and its type.
+    Typed Text Text
+  | -- | A result without a type: a GHC error, another abort, or no result.
+    Untyped Text
+  deriving (Eq, Show)
+
+fromStackFrame :: Dap.StackFrame -> Frame
+fromStackFrame f = Frame (Dap.frameName f) (Dap.framePath f) (Dap.frameLine f) (Dap.frameColumn f)
+
+-- | hdb marks a value that the program has not evaluated yet as lazy
+-- (@presentationHint.lazy@), and sends @_@ as its value.
+fromVariable :: Dap.Variable -> Local
+fromVariable v =
+  Local
+    { localName = Dap.variableName v
+    , localType = Dap.variableType v
+    , localValue = if Dap.variableLazy v then Nothing else Just (Dap.variableValue v)
+    }
+
+-- | hdb answers every @evaluate@ request with success, so only the type
+-- tells the cases apart. hdb gives the type @SomeException@ when the
+-- evaluation threw. An empty type means a GHC error, another abort, or no
+-- result.
+fromEvaluateResult :: Dap.EvaluateResult -> Evaluation
+fromEvaluateResult (Dap.EvaluateResult value valueType) = case valueType of
+  Just "SomeException" -> Threw value
+  Just t | not (T.null t) -> Typed value t
+  _ -> Untyped value
 
 data End
   = -- | The program finished, with its exit code if hdb sent one.
@@ -382,12 +445,12 @@ resume client seconds how thread = do
 -- | Evaluate the expressions in the top frame of the stop of the thread.
 -- hdb gives the frames new IDs at each stop, and an old ID gives no error,
 -- only "not in scope". So ask for the stack first.
-evaluateAtStop :: Client -> Int -> [Text] -> IO [(Text, Either Text EvaluateResult)]
+evaluateAtStop :: Client -> Int -> [Text] -> IO [(Text, Evaluation)]
 evaluateAtStop client thread expressions = do
   frames <- stackOf client thread
   case frames of
-    Left problem -> pure [(expression, Left problem) | expression <- expressions]
-    Right list -> evaluateAll client (frameId <$> listToMaybe list) expressions
+    Left problem -> pure [(expression, CouldNotEvaluate problem) | expression <- expressions]
+    Right list -> evaluateAll client (Dap.frameId <$> listToMaybe list) expressions
 
 -- | Replace the breakpoints at a stop. Remove the breakpoints of the old
 -- paths, and set the new ones. hdb does not answer while the program runs,
@@ -442,25 +505,25 @@ inspectStop client req body = do
   frames <- case thread of
     Just t -> stackOf client t
     Nothing -> pure (Left "hdb did not say which thread stopped")
-  let top = either (const Nothing) (fmap frameId . listToMaybe) frames
+  let top = either (const Nothing) (fmap Dap.frameId . listToMaybe) frames
   locals <- maybe (pure (Right [])) (localsOf client) top
   values <- evaluateAll client top (requestExpressions req)
   pure
     Stop
       { stopReason = stoppedReason body
       , stopException = exception >>= either (const Nothing) Just
-      , stopFrames = fromRight [] frames
-      , stopLocals = fromRight [] locals
+      , stopFrames = map fromStackFrame (fromRight [] frames)
+      , stopLocals = map fromVariable (fromRight [] locals)
       , stopValues = values
       , stopProblems = lefts ([void frames, void locals] ++ maybeToList (void <$> exception))
       }
 
 -- | The stack of the thread, top frame first.
-stackOf :: Client -> Int -> IO (Either Text [StackFrame])
+stackOf :: Client -> Int -> IO (Either Text [Dap.StackFrame])
 stackOf client thread = query client "stackTrace" (object ["threadId" .= thread]) (fieldOf "stackFrames")
 
 -- | The variables of the scopes that hdb marks as cheap, one level deep.
-localsOf :: Client -> Int -> IO (Either Text [Variable])
+localsOf :: Client -> Int -> IO (Either Text [Dap.Variable])
 localsOf client frame = do
   scopes <- query client "scopes" (object ["frameId" .= frame]) (fieldOf "scopes")
   case scopes of
@@ -471,13 +534,13 @@ localsOf client frame = do
       pure (concat <$> sequence variables)
 
 -- | Evaluate each expression in the frame, one after the other.
-evaluateAll :: Client -> Maybe Int -> [Text] -> IO [(Text, Either Text EvaluateResult)]
+evaluateAll :: Client -> Maybe Int -> [Text] -> IO [(Text, Evaluation)]
 evaluateAll client frame expressions =
   forM expressions $ \expression -> (,) expression <$> evaluateIn client frame expression
 
-evaluateIn :: Client -> Maybe Int -> Text -> IO (Either Text EvaluateResult)
+evaluateIn :: Client -> Maybe Int -> Text -> IO Evaluation
 evaluateIn client frame expression =
-  query client "evaluate" arguments fromBody
+  either CouldNotEvaluate fromEvaluateResult <$> query client "evaluate" arguments fromBody
   where
     arguments =
       object $
