@@ -215,10 +215,11 @@ fromVariable v =
 -- reply from hdb becomes 'CouldNotEvaluate' in 'evaluateIn'.
 --
 -- hdb takes the references, the frame IDs and the breakpoint IDs from one
--- counter that starts at 0. mistnet asks for the stack before it
--- evaluates, so a frame or a breakpoint usually takes the 0. If hdb gave
--- out no ID before, a value of type @SomeException@ can get the 0 and
--- show as thrown.
+-- counter that starts at 0. So at most one reply in each hdb run has a
+-- real reference 0. mistnet asks for the stack before it evaluates, so a
+-- frame or a breakpoint usually takes it. At a stop without frames, with
+-- no verified breakpoint, the first expandable result gets the 0. If it
+-- has the type @SomeException@, it shows as thrown.
 fromEvaluateResult :: Dap.EvaluateResult -> Evaluation
 fromEvaluateResult (Dap.EvaluateResult value valueType reference) = case valueType of
   Just "SomeException" | reference == 0 -> Threw value

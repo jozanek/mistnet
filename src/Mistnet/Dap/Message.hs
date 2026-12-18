@@ -188,7 +188,8 @@ data EvaluateResult = EvaluateResult
   { evaluateResult :: Text
   , evaluateType :: Maybe Text
   , evaluateReference :: Int
-  -- ^ 0 when hdb cannot expand the value.
+  -- ^ The reference that expands the value, or 0. See @fromEvaluateResult@
+  -- in "Mistnet.Snapshot" for what 0 means.
   }
   deriving (Eq, Show)
 
