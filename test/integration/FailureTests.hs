@@ -2,14 +2,16 @@
 
 -- | Snapshots that cannot finish normally. mistnet must report them and
 -- stop hdb.
-module FailureTests (failureTests) where
+module FailureTests (failureTests, sentDisconnect) where
 
+import Data.ByteString qualified as BS
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
 import Mistnet.Render (renderSnapshot)
 import Mistnet.Snapshot
 import System.Directory (makeAbsolute)
 import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 
@@ -17,16 +19,22 @@ failureTests :: TestTree
 failureTests =
   testGroup
     "Failures"
-    [ testCase "a project that does not compile" $ do
-        result <- snapshot "broken" id
-        let text = renderSnapshot result
-        case resultEnd result of
-          EndLoadFailed _ -> pure ()
-          other -> assertFailure ("expected a load failure, got " ++ show other)
-        assertBool ("no compiler error in:\n" ++ T.unpack text) $
-          "app/Main.hs:4:18: error:" `T.isInfixOf` text && "No instance for" `T.isInfixOf` text
-        assertBool ("color codes in:\n" ++ T.unpack text) (not ("\ESC" `T.isInfixOf` text))
-        assertBool ("the list of GHC flags in:\n" ++ T.unpack text) (not ("libdir:" `T.isInfixOf` text))
+    [ testCase "a project that does not compile" $
+        withSystemTempDirectory "mistnet-test" $ \tmp -> do
+          let trace = tmp </> "trace.jsonl"
+          result <- snapshot "broken" (\r -> r {requestTraceFile = Just trace})
+          let text = renderSnapshot result
+          case resultEnd result of
+            EndLoadFailed _ -> pure ()
+            other -> assertFailure ("expected a load failure, got " ++ show other)
+          assertBool ("no compiler error in:\n" ++ T.unpack text) $
+            "app/Main.hs:4:18: error:" `T.isInfixOf` text && "No instance for" `T.isInfixOf` text
+          assertBool ("color codes in:\n" ++ T.unpack text) (not ("\ESC" `T.isInfixOf` text))
+          assertBool ("the list of GHC flags in:\n" ++ T.unpack text) (not ("libdir:" `T.isInfixOf` text))
+          -- After a compile error, hdb does not answer disconnect, so the
+          -- wait for the reply would only cost 2 s.
+          sent <- sentDisconnect trace
+          assertBool "mistnet sent disconnect after a failed load" (not sent)
     , testCase "a project that cabal cannot load" $ do
         result <- snapshot "nodep" id
         let text = renderSnapshot result
@@ -66,3 +74,13 @@ snapshot :: FilePath -> (SnapshotRequest -> SnapshotRequest) -> IO SnapshotResul
 snapshot program change = do
   root <- makeAbsolute ("test/integration/programs" </> program)
   runSnapshot (change (defaultRequest root "app/Main.hs"))
+
+-- | Did mistnet send a disconnect request? The file is a trace of the DAP
+-- messages (@requestTraceFile@). The trace must show the launch request,
+-- or the search would prove nothing.
+sentDisconnect :: FilePath -> IO Bool
+sentDisconnect trace = do
+  bytes <- BS.readFile trace
+  let sent command = ("\"command\":\"" <> command <> "\"") `BS.isInfixOf` bytes
+  assertBool ("no launch request in " ++ trace) (sent "launch")
+  pure (sent "disconnect")

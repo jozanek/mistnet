@@ -13,6 +13,7 @@ import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import FailureTests (sentDisconnect)
 import McpTests (Server (..), callTool, handshake, send, toolCall)
 import Mistnet.Render (renderSessionReply)
 import Mistnet.Session
@@ -93,17 +94,22 @@ sessionTests =
           length hdbs @?= 1
         hdbs <- ownHdbs
         hdbs @?= []
-    , testCase "a project that cabal cannot load ends the session at once" $ do
-        root <- makeAbsolute "test/integration/programs/nodep"
-        sessions <- newSessions 600
-        started <- startSession sessions (defaultRequest root "app/Main.hs")
-        case started of
-          Reply _ (Started [] (OutcomeEnd (EndLoadFailed _)) _) -> pure ()
-          other -> assertFailure ("expected a failed load, got " ++ show other)
-        after <- stepSession sessions ResumeContinue
-        after @?= NoSession ExitEnded
-        hdbs <- ownHdbs
-        hdbs @?= []
+    , testCase "a project that cabal cannot load ends the session at once" $
+        withSystemTempDirectory "mistnet-test" $ \tmp -> do
+          let trace = tmp </> "trace.jsonl"
+          root <- makeAbsolute "test/integration/programs/nodep"
+          sessions <- newSessions 600
+          started <- startSession sessions (defaultRequest root "app/Main.hs") {requestTraceFile = Just trace}
+          case started of
+            Reply _ (Started [] (OutcomeEnd (EndLoadFailed _)) _) -> pure ()
+            other -> assertFailure ("expected a failed load, got " ++ show other)
+          after <- stepSession sessions ResumeContinue
+          after @?= NoSession ExitEnded
+          hdbs <- ownHdbs
+          hdbs @?= []
+          -- The program did not start, so there is nothing to disconnect from.
+          sent <- sentDisconnect trace
+          assertBool "mistnet sent disconnect after a failed load" (not sent)
     , testCase "a session thread that fails says why" $
         withSystemTempDirectory "mistnet-test" $ \tmp -> do
           -- The file is not executable, so the start of hdb throws an
