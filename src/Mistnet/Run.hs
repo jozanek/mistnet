@@ -3,7 +3,7 @@
 -- | The one-shot snapshot: run a program under hdb, stop at breakpoints,
 -- collect the stack, the local variables and the values of expressions, and
 -- end the session.
-module Mistnet.Snapshot
+module Mistnet.Run
   ( -- * Request
     SnapshotRequest (..)
   , BreakpointSpec (..)

@@ -12,8 +12,8 @@ import Data.Text.IO qualified as TIO
 import Mistnet.Mcp (runMcpServer)
 import Mistnet.Options
 import Mistnet.Render (renderSnapshot)
+import Mistnet.Run
 import Mistnet.Signals (Terminated (..), installSignalHandlers)
-import Mistnet.Snapshot
 import Options.Applicative
 import System.Exit (ExitCode (..), exitWith)
 import System.IO (hSetEncoding, stderr, stdout, utf8)

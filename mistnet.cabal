@@ -44,9 +44,9 @@ library
                     Mistnet.Mcp.Tool
                     Mistnet.Options
                     Mistnet.Render
+                    Mistnet.Run
                     Mistnet.Session
                     Mistnet.Signals
-                    Mistnet.Snapshot
   build-depends:    base ^>=4.22,
                     aeson ^>=2.3,
                     bytestring ^>=0.12,

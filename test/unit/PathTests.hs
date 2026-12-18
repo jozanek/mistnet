@@ -1,6 +1,6 @@
 module PathTests (pathTests) where
 
-import Mistnet.Snapshot (breakpointPaths, outsideProject, pathThroughProject)
+import Mistnet.Run (breakpointPaths, outsideProject, pathThroughProject)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
 

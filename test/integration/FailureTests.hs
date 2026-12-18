@@ -8,7 +8,7 @@ import Data.ByteString qualified as BS
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
 import Mistnet.Render (renderSnapshot)
-import Mistnet.Snapshot
+import Mistnet.Run
 import System.Directory (makeAbsolute)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)

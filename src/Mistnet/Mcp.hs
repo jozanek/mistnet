@@ -25,6 +25,7 @@ import MCP.Server.Derive
 import Mistnet.Mcp.Tool
 import Mistnet.Options
 import Mistnet.Render (renderSessionReply, renderSnapshot)
+import Mistnet.Run
 import Mistnet.Session
   ( Sessions
   , closeSessions
@@ -35,7 +36,6 @@ import Mistnet.Session
   , startSession
   , stepSession
   )
-import Mistnet.Snapshot
 
 runMcpServer :: IO ()
 runMcpServer = do

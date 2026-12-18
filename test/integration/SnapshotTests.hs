@@ -10,7 +10,7 @@ import Control.Monad (unless)
 import Data.ByteString.Lazy qualified as BL
 import Data.Text.Encoding qualified as TE
 import Mistnet.Render (renderSnapshot)
-import Mistnet.Snapshot
+import Mistnet.Run
 import System.Directory
   ( copyFile
   , createDirectoryIfMissing

@@ -6,8 +6,8 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Mistnet.Render (renderBreakpointSpec, renderSessionReply, renderSnapshot)
+import Mistnet.Run
 import Mistnet.Session
-import Mistnet.Snapshot
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.Golden (goldenVsString)
 import Test.Tasty.HUnit (testCase, (@?=))

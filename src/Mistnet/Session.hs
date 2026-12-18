@@ -38,7 +38,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Mistnet.Dap.Client (Client, disconnect)
 import Mistnet.Dap.Message (stoppedThreadId)
-import Mistnet.Snapshot
+import Mistnet.Run
 import System.Timeout (timeout)
 
 -- | The sessions of one MCP server.
