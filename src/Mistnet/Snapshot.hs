@@ -180,7 +180,8 @@ data Local = Local
 data Evaluation
   = -- | mistnet got no result. The text says why.
     CouldNotEvaluate Text
-  | -- | The evaluation threw an exception. The text describes it.
+  | -- | The evaluation threw an exception. The text describes it. A value
+    -- of type @SomeException@ also comes here today (#33).
     Threw Text
   | -- | A value, and its type.
     Typed Text Text
@@ -189,7 +190,13 @@ data Evaluation
   deriving (Eq, Show)
 
 fromStackFrame :: Dap.StackFrame -> Frame
-fromStackFrame f = Frame (Dap.frameName f) (Dap.framePath f) (Dap.frameLine f) (Dap.frameColumn f)
+fromStackFrame f =
+  Frame
+    { frameName = Dap.frameName f
+    , framePath = Dap.framePath f
+    , frameLine = Dap.frameLine f
+    , frameColumn = Dap.frameColumn f
+    }
 
 -- | hdb marks a value that the program has not evaluated yet as lazy
 -- (@presentationHint.lazy@), and sends @_@ as its value.
@@ -201,10 +208,11 @@ fromVariable v =
     , localValue = if Dap.variableLazy v then Nothing else Just (Dap.variableValue v)
     }
 
--- | hdb answers every @evaluate@ request with success, so only the type
--- tells the cases apart. hdb gives the type @SomeException@ when the
+-- | hdb also answers with success when the evaluation fails, so only the
+-- type tells the cases apart. hdb gives the type @SomeException@ when the
 -- evaluation threw. An empty type means a GHC error, another abort, or no
--- result.
+-- result. An error reply from hdb becomes 'CouldNotEvaluate' in
+-- 'evaluateIn'.
 fromEvaluateResult :: Dap.EvaluateResult -> Evaluation
 fromEvaluateResult (Dap.EvaluateResult value valueType) = case valueType of
   Just "SomeException" -> Threw value

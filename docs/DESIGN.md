@@ -154,17 +154,11 @@ CONDITION]`.
 - **Own DAP types.** mistnet does not depend on the `dap` package. It
   decodes only the messages and the fields that it uses.
 - **hdb's conventions in the core.** `Mistnet.Snapshot` turns three parts
-  of hdb's answers at a stop into its own types, so that `Mistnet.Render`
-  does not read these conventions:
-  - The result of an expression (`Evaluation`). hdb answers every
-    `evaluate` request with success, so only the `type` field tells the
-    cases apart. hdb gives the type `SomeException` when the evaluation
-    threw. An empty type means a GHC error, another abort, or no result.
-  - A value that the program has not evaluated yet (`Local` without a
-    value). hdb marks it with `presentationHint.lazy`, and sends `_` as its
-    value.
-  - The stack frames (`Frame`), without the frame ID. hdb gives the frames
-    new IDs at each stop, so the ID stays in the core.
+  of hdb's answers at a stop into its own types: the result of an
+  expression (`Evaluation`), a local variable that the program has not
+  evaluated yet (`Local` without a value), and the stack frames without
+  the frame ID (`Frame`). So `Mistnet.Render` does not read these
+  conventions. The comments on these types give hdb's rules.
 - **No expansion of lazy variables.** A `variables` request on a lazy
   variable forces it. If the value throws, the hdb session ends (hdb issue
   #405). So the locals show `_` for a value that is not evaluated yet, and
