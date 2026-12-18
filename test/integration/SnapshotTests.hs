@@ -50,7 +50,8 @@ snapshotTests =
         r {requestBreakpoints = [breakpointAt "app/Main.hs" 2]}
     , golden "thunk-throws" "thunk" $ \r ->
         r {requestBreakpoints = [breakpointAt "app/Main.hs" 7], requestExpressions = ["x", "1 + 1"]}
-    , golden "crash-uncaught-stop" "crash" $ \r -> r {requestExceptionStops = UncaughtExceptions}
+    , golden "crash-uncaught-stop" "crash" $ \r ->
+        r {requestExceptionStops = UncaughtExceptions, requestExpressions = ["_exception"]}
     , golden "crash-no-stop" "crash" id
     , testCase "a project folder with .. in its path" $ do
         root <- makeAbsolute ("test/integration/programs" </> "crash" </> ".." </> "counter")

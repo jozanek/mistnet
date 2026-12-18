@@ -11,6 +11,10 @@
   `disconnect` when the program did not start: hdb does not answer it
   after a compile error or while it loads the project, and mistnet waited
   2 seconds for the reply.
+- The result of an expression of type `SomeException` now shows as a
+  value, for example
+  `_exception :: SomeException = Prelude.head: empty list`. Before, the
+  text said that the evaluation threw an exception.
 
 ## 0.2.0.0 (2026-12-16)
 

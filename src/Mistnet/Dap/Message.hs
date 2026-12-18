@@ -187,12 +187,14 @@ instance FromJSON Variable where
 data EvaluateResult = EvaluateResult
   { evaluateResult :: Text
   , evaluateType :: Maybe Text
+  , evaluateReference :: Int
+  -- ^ 0 when hdb cannot expand the value.
   }
   deriving (Eq, Show)
 
 instance FromJSON EvaluateResult where
   parseJSON = withObject "evaluate" $ \o ->
-    EvaluateResult <$> o .: "result" <*> o .:? "type"
+    EvaluateResult <$> o .: "result" <*> o .:? "type" <*> o .: "variablesReference"
 
 -- | The body of the reply to @exceptionInfo@.
 data ExceptionInfo = ExceptionInfo

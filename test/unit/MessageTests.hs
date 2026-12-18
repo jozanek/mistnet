@@ -68,7 +68,12 @@ messageTests =
               ]
     , testCase "evaluate body" $
         body "{\"result\":\"Prelude.read: no parse\",\"type\":\"SomeException\",\"variablesReference\":0}" $ \b ->
-          fromBody b @?= Right (EvaluateResult "Prelude.read: no parse" (Just "SomeException"))
+          fromBody b @?= Right (EvaluateResult "Prelude.read: no parse" (Just "SomeException") 0)
+    , testCase "an evaluate body without variablesReference is an error" $
+        body "{\"result\":\"6\",\"type\":\"Int\"}" $ \b ->
+          case fromBody b :: Either String EvaluateResult of
+            Left _ -> pure ()
+            Right result -> assertFailure ("decoded: " ++ show result)
     , testCase "exceptionInfo body"
         $ body
           "{\"exceptionId\":\"ErrorCall\",\"description\":\"Prelude.head: empty list\",\"breakMode\":\"always\",\"details\":{\"typeName\":\"ErrorCall\",\"stackTrace\":\"HasCallStack backtrace:\\n  head, called at src/Report.hs:20:9\"}}"
