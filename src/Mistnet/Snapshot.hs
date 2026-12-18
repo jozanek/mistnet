@@ -180,8 +180,7 @@ data Local = Local
 data Evaluation
   = -- | mistnet got no result. The text says why.
     CouldNotEvaluate Text
-  | -- | The evaluation threw an exception. The text describes it. A value
-    -- of type @SomeException@ also comes here today (#33).
+  | -- | The evaluation threw an exception. The text describes it.
     Threw Text
   | -- | A value, and its type.
     Typed Text Text
@@ -209,13 +208,21 @@ fromVariable v =
     }
 
 -- | hdb also answers with success when the evaluation fails, so only the
--- type tells the cases apart. hdb gives the type @SomeException@ when the
--- evaluation threw. An empty type means a GHC error, another abort, or no
--- result. An error reply from hdb becomes 'CouldNotEvaluate' in
--- 'evaluateIn'.
+-- type and the reference tell the cases apart. When the evaluation threw,
+-- hdb gives the type @SomeException@ and the reference 0. A value of type
+-- @SomeException@ gets a new reference, because hdb can expand it. An
+-- empty type means a GHC error, another abort, or no result. An error
+-- reply from hdb becomes 'CouldNotEvaluate' in 'evaluateIn'.
+--
+-- hdb takes the references, the frame IDs and the breakpoint IDs from one
+-- counter that starts at 0. So at most one reply in each hdb run has a
+-- real reference 0. mistnet asks for the stack before it evaluates, so a
+-- frame or a breakpoint usually takes it. At a stop without frames, with
+-- no verified breakpoint, the first expandable result gets the 0. If it
+-- has the type @SomeException@, it shows as thrown.
 fromEvaluateResult :: Dap.EvaluateResult -> Evaluation
-fromEvaluateResult (Dap.EvaluateResult value valueType) = case valueType of
-  Just "SomeException" -> Threw value
+fromEvaluateResult (Dap.EvaluateResult value valueType reference) = case valueType of
+  Just "SomeException" | reference == 0 -> Threw value
   Just t | not (T.null t) -> Typed value t
   _ -> Untyped value
 

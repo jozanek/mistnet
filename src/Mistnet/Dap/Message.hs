@@ -187,12 +187,15 @@ instance FromJSON Variable where
 data EvaluateResult = EvaluateResult
   { evaluateResult :: Text
   , evaluateType :: Maybe Text
+  , evaluateReference :: Int
+  -- ^ The reference that expands the value, or 0. See @fromEvaluateResult@
+  -- in "Mistnet.Snapshot" for what 0 means.
   }
   deriving (Eq, Show)
 
 instance FromJSON EvaluateResult where
   parseJSON = withObject "evaluate" $ \o ->
-    EvaluateResult <$> o .: "result" <*> o .:? "type"
+    EvaluateResult <$> o .: "result" <*> o .:? "type" <*> o .: "variablesReference"
 
 -- | The body of the reply to @exceptionInfo@.
 data ExceptionInfo = ExceptionInfo

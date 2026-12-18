@@ -9,6 +9,8 @@ Stop 1: exception
     <exception thrown>  libraries/ghc-internal/src/GHC/Internal/List.hs:1969:3
   Locals:
     _exception :: SomeException = Prelude.head: empty list
+  Expressions:
+    _exception :: SomeException = Prelude.head: empty list
 
 Program output:
   looking for the first even number

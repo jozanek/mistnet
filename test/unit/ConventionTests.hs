@@ -12,13 +12,16 @@ conventionTests :: TestTree
 conventionTests =
   testGroup
     "hdb conventions"
-    [ testCase "the type of an evaluate reply tells the cases apart" $ do
-        fromEvaluateResult (EvaluateResult "6" (Just "Int")) @?= Typed "6" "Int"
-        fromEvaluateResult (EvaluateResult "Prelude.read: no parse" (Just "SomeException"))
+    [ testCase "the type and the reference of an evaluate reply tell the cases apart" $ do
+        fromEvaluateResult (EvaluateResult "6" (Just "Int") 0) @?= Typed "6" "Int"
+        fromEvaluateResult (EvaluateResult "Prelude.read: no parse" (Just "SomeException") 0)
           @?= Threw "Prelude.read: no parse"
-        fromEvaluateResult (EvaluateResult "Variable not in scope: y" (Just "")) @?= Untyped "Variable not in scope: y"
+        fromEvaluateResult (EvaluateResult "Variable not in scope: y" (Just "") 0) @?= Untyped "Variable not in scope: y"
         -- hdb 0.15.0.0 always sends a type, but DAP does not require one.
-        fromEvaluateResult (EvaluateResult "" Nothing) @?= Untyped ""
+        fromEvaluateResult (EvaluateResult "" Nothing 0) @?= Untyped ""
+    , testCase "a value of type SomeException is a value, not a thrown exception" $
+        fromEvaluateResult (EvaluateResult "user error (x)" (Just "SomeException") 7)
+          @?= Typed "user error (x)" "SomeException"
     , testCase "a lazy variable has no value" $ do
         fromVariable (Variable "report" (Just "Report") "_" True) @?= Local "report" (Just "Report") Nothing
         fromVariable (Variable "n" (Just "Int") "6" False) @?= Local "n" (Just "Int") (Just "6")
