@@ -11,6 +11,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Text.Encoding qualified as TE
 import Mistnet.Render (renderSnapshot)
 import Mistnet.Run
+import Mistnet.Snapshot
 import System.Directory
   ( copyFile
   , createDirectoryIfMissing

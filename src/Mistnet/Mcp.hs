@@ -36,6 +36,7 @@ import Mistnet.Session
   , startSession
   , stepSession
   )
+import Mistnet.Snapshot
 
 runMcpServer :: IO ()
 runMcpServer = do

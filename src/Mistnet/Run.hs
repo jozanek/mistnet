@@ -1,8 +1,17 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The one-shot snapshot: run a program under hdb, stop at breakpoints,
--- collect the stack, the local variables and the values of expressions, and
--- end the session.
+-- | A debug run: start hdb, load the project, run the program to its
+-- stops, and look at each stop. The snapshot ("Mistnet.Snapshot") and the
+-- session ("Mistnet.Session") both use it, so the rules of a run are in
+-- one place:
+--
+-- * Let the program go on, evaluate and change the breakpoints only at a
+--   stop.
+-- * Keep the paths of the files where hdb has breakpoints, to remove them
+--   later.
+-- * Send no @disconnect@ while the program runs, or when it did not start:
+--   hdb does not answer then.
 module Mistnet.Run
   ( -- * Request
     SnapshotRequest (..)
@@ -12,9 +21,9 @@ module Mistnet.Run
   , defaultRequest
   , breakpointAt
 
-    -- * Result
-  , SnapshotResult (..)
+    -- * What a run gives
   , BreakpointStatus (..)
+  , Outcome (..)
   , Stop (..)
   , End (..)
   , isFailure
@@ -23,21 +32,16 @@ module Mistnet.Run
   , Evaluation (..)
   , ExceptionInfo (..)
 
-    -- * Running
-  , runSnapshot
-
-    -- * Parts of a session, also for "Mistnet.Session"
-  , withConnection
-  , setUp
-  , Wait (..)
-  , waitForStop
-  , inspectStop
+    -- * A run
+  , Run
+  , runRoot
+  , withRun
   , Resume (..)
-  , resume
-  , evaluateAtStop
-  , replaceBreakpoints
-  , programOutput
-  , withHdbOutput
+  , stepRun
+  , evaluateInRun
+  , setRunBreakpoints
+  , newOutput
+  , finishRun
 
     -- * Breakpoint paths
   , outsideProject
@@ -55,6 +59,7 @@ import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.Aeson (Value (Null), object, (.=))
 import Data.Either (fromRight, lefts)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (nub, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
@@ -81,6 +86,7 @@ data SnapshotRequest = SnapshotRequest
   , requestExpressions :: [Text]
   -- ^ mistnet evaluates them at each stop, in the top stack frame.
   , requestMaxStops :: Int
+  -- ^ A snapshot ends after this many stops. A session does not use it.
   , requestLoadTimeout :: Seconds
   , requestStopTimeout :: Seconds
   , requestHdb :: Maybe FilePath
@@ -124,14 +130,14 @@ defaultRequest root entry =
 breakpointAt :: FilePath -> Int -> BreakpointSpec
 breakpointAt file line = BreakpointSpec file line Nothing Nothing
 
-data SnapshotResult = SnapshotResult
-  { resultProjectRoot :: FilePath
-  , resultBreakpoints :: [BreakpointStatus]
-  , resultStops :: [Stop]
-  , resultOutput :: Text
-  -- ^ What the program wrote to stdout and stderr.
-  , resultEnd :: End
-  }
+-- | What happened after the start of a run, or after a step.
+data Outcome
+  = -- | The program stopped. The number counts the stops of the run.
+    OutcomeStop Int Stop
+  | -- | No stop and no end within the stop timeout. The program still runs.
+    OutcomeRunning Seconds
+  | -- | The program finished, or the run failed. The run is over.
+    OutcomeEnd End
   deriving (Eq, Show)
 
 data BreakpointStatus = BreakpointStatus
@@ -229,7 +235,7 @@ fromEvaluateResult (Dap.EvaluateResult value valueType reference) = case valueTy
 data End
   = -- | The program finished, with its exit code if hdb sent one.
     EndFinished (Maybe Int)
-  | -- | mistnet ended the session after the last stop that was asked for.
+  | -- | mistnet ended the run after the last stop that was asked for.
     EndStopLimit
   | -- | No stop and no program end within the stop timeout.
     EndTimeout Seconds
@@ -245,58 +251,172 @@ isFailure (EndLoadFailed _) = True
 isFailure (EndFailed _) = True
 isFailure _ = False
 
--- | Run one snapshot. hdb stops at the end, also after an exception or a
--- signal ('stopOnSignal').
-runSnapshot :: SnapshotRequest -> IO SnapshotResult
-runSnapshot given = withConnection given failed runSession
-  where
-    failed req end = pure (SnapshotResult (requestProjectRoot req) [] [] "" end)
+-- | A run of the program under hdb. 'withRun' gives one.
+data Run = Run
+  { runRequest :: SnapshotRequest
+  -- ^ The request, with the real path of the project folder.
+  , runState :: IORef RunState
+  }
 
--- | Find hdb, start it in the project folder, connect to it, and run the
--- action. The action gets the request with the real path of the project
--- folder. Without hdb or without a connection, @failed@ runs instead, with
--- the reason. hdb stops at the end, also after an exception or a signal
+data RunState = RunState
+  { statePhase :: Phase
+  , stateStops :: Int
+  -- ^ The number of stops so far.
+  , stateShown :: Int
+  -- ^ The length of the program output that 'newOutput' gave so far.
+  , statePaths :: [FilePath]
+  -- ^ The paths of the files where hdb has breakpoints.
+  }
+
+-- | Where the program is. Each phase holds the client, when there is one.
+data Phase
+  = -- | The program did not start: mistnet found no hdb, could not connect
+    -- to it ('Nothing'), or the set-up failed.
+    NotStarted (Maybe Client) End
+  | -- | The program stopped. The thread of the stop.
+    AtStop Client Int
+  | -- | No stop and no end within the stop timeout: the program runs.
+    Running Client
+  | -- | The program finished, or the run failed after the start.
+    Over Client End
+
+-- | The real path of the project folder.
+runRoot :: Run -> FilePath
+runRoot = requestProjectRoot . runRequest
+
+-- | Start a run: find hdb, start it in the project folder, connect to it,
+-- load the project, set the breakpoints, and wait for the first stop. Then
+-- call the action with the run, the state of each breakpoint, and the
+-- outcome of the wait. When the start fails, the outcome is 'OutcomeEnd'.
+-- hdb stops when the action returns, also after an exception or a signal
 -- ('stopOnSignal').
-withConnection ::
-  SnapshotRequest ->
-  (SnapshotRequest -> End -> IO a) ->
-  (SnapshotRequest -> Client -> IO a) ->
-  IO a
-withConnection given failed action = stopOnSignal $ do
+withRun :: SnapshotRequest -> (Run -> [BreakpointStatus] -> Outcome -> IO a) -> IO a
+withRun given action = stopOnSignal $ do
   -- hdb names each module by a path that starts with its real current
   -- folder, and it compares paths as text. So take the symbolic links and
   -- the @..@ out of the project folder.
   root <- canonicalizePath (requestProjectRoot given)
   let req = given {requestProjectRoot = root}
+      notStarted client end = do
+        run <- newRun req (NotStarted client end) []
+        action run [] (OutcomeEnd end)
   found <- findHdb (requestHdb req)
   case found of
-    Left problem -> failed req (EndFailed problem)
+    Left problem -> notStarted Nothing (EndFailed problem)
     Right hdb ->
       withSystemTempDirectory "mistnet" $ \tmp ->
         bracket (startHdb hdb root (tmp </> "hdb.log")) stopHdb $ \p -> do
           connected <- connectClient (requestTraceFile req) (hdbPort p) 30 (hdbRunning p)
           case connected of
-            Left problem -> failed req (EndFailed problem)
-            Right client -> action req client `finally` closeClient client
+            Left problem -> notStarted Nothing (EndFailed problem)
+            Right client -> flip finally (closeClient client) $ do
+              configured <- setUp client req
+              case configured of
+                Left failure -> withHdbOutput client failure >>= notStarted (Just client)
+                Right (statuses, paths) -> do
+                  run <- newRun req (Running client) paths
+                  outcome <- waitForStop client (requestStopTimeout req) >>= settle run client
+                  action run statuses outcome
 
-runSession :: SnapshotRequest -> Client -> IO SnapshotResult
-runSession req client = do
-  configured <- setUp client req
-  (statuses, stops, end) <- case configured of
-    -- The program did not start, so there is nothing to disconnect from.
-    -- Stopping hdb ends the session.
-    Left end -> pure ([], [], end)
-    Right (statuses, _) -> do
-      (stops, end) <- collectStops client req
-      -- After a timeout the program still runs, and hdb cannot answer a
-      -- disconnect request then. So skip it: stopping hdb ends the session.
-      case end of
-        EndTimeout _ -> pure ()
-        _ -> disconnect client
-      pure (statuses, stops, end)
-  output <- programOutput client
-  end' <- withHdbOutput client end
-  pure (SnapshotResult (requestProjectRoot req) statuses stops output end')
+newRun :: SnapshotRequest -> Phase -> [FilePath] -> IO Run
+newRun req phase paths = Run req <$> newIORef (RunState phase 0 0 paths)
+
+-- | Let the program go on from the stop, and wait for the next stop or the
+-- end. While the program runs (after a stop timeout), only wait again: hdb
+-- does nothing on @pause@.
+stepRun :: Run -> Resume -> IO Outcome
+stepRun run how =
+  phaseOf run >>= \case
+    AtStop client thread -> resume client seconds how thread >>= settle run client
+    Running client -> waitForStop client seconds >>= settle run client
+    NotStarted _ end -> pure (OutcomeEnd end)
+    Over _ end -> pure (OutcomeEnd end)
+  where
+    seconds = requestStopTimeout (runRequest run)
+
+-- | Evaluate the expressions in the top frame of the stop. 'Nothing' when
+-- the program has no stop.
+evaluateInRun :: Run -> [Text] -> IO (Maybe [(Text, Evaluation)])
+evaluateInRun run expressions =
+  phaseOf run >>= \case
+    AtStop client thread -> Just <$> evaluateAtStop client thread expressions
+    _ -> pure Nothing
+
+-- | Replace all breakpoints at the stop. 'Nothing' when the program has no
+-- stop: hdb does not answer @setBreakpoints@ while the program runs. A
+-- failure ends the run.
+setRunBreakpoints :: Run -> [BreakpointSpec] -> IO (Maybe (Either End [BreakpointStatus]))
+setRunBreakpoints run specs =
+  phaseOf run >>= \case
+    AtStop client _ -> do
+      old <- statePaths <$> readIORef (runState run)
+      replaced <- replaceBreakpoints client (runRequest run) old specs
+      case replaced of
+        Right (statuses, paths) -> do
+          modifyIORef' (runState run) (\s -> s {statePaths = paths})
+          pure (Just (Right statuses))
+        Left failure -> do
+          setPhase run (Over client failure)
+          pure (Just (Left failure))
+    _ -> pure Nothing
+
+-- | What the program wrote to stdout and stderr since the last call.
+newOutput :: Run -> IO Text
+newOutput run = do
+  phase <- phaseOf run
+  case clientOf phase of
+    Nothing -> pure ""
+    Just client -> do
+      output <- programOutput client
+      shown <- stateShown <$> readIORef (runState run)
+      modifyIORef' (runState run) (\s -> s {stateShown = T.length output})
+      pure (T.drop shown output)
+
+-- | End the run: send @disconnect@ when hdb can answer it. Then give the
+-- program output since the last 'newOutput'. hdb stops when 'withRun'
+-- returns. Call this once, at the end.
+finishRun :: Run -> IO Text
+finishRun run = do
+  phaseOf run >>= \case
+    AtStop client _ -> disconnect client
+    Over client _ -> disconnect client
+    -- hdb does not answer while the program runs, while it loads the
+    -- project, or after a compile error. Stopping hdb ends the run.
+    Running _ -> pure ()
+    NotStarted _ _ -> pure ()
+  newOutput run
+
+phaseOf :: Run -> IO Phase
+phaseOf run = statePhase <$> readIORef (runState run)
+
+clientOf :: Phase -> Maybe Client
+clientOf = \case
+  NotStarted client _ -> client
+  AtStop client _ -> Just client
+  Running client -> Just client
+  Over client _ -> Just client
+
+setPhase :: Run -> Phase -> IO ()
+setPhase run phase = modifyIORef' (runState run) (\s -> s {statePhase = phase})
+
+-- | The outcome of a wait. It also keeps the new phase.
+settle :: Run -> Client -> Wait -> IO Outcome
+settle run client waited = case waited of
+  Stopped body -> case stoppedThreadId body of
+    -- mistnet needs the thread to look at the stop and to go on.
+    Nothing -> end (EndFailed "hdb did not say which thread stopped, so mistnet cannot go on")
+    Just thread -> do
+      stop <- inspectStop client (runRequest run) thread body
+      stops <- (+ 1) . stateStops <$> readIORef (runState run)
+      modifyIORef' (runState run) (\s -> s {statePhase = AtStop client thread, stateStops = stops})
+      pure (OutcomeStop stops stop)
+  Finished code -> end (EndFinished code)
+  StillRunning seconds -> do
+    setPhase run (Running client)
+    pure (OutcomeRunning seconds)
+  WaitFailed failure -> end failure
+  where
+    end e = setPhase run (Over client e) >> pure (OutcomeEnd e)
 
 -- | What the program wrote to stdout and stderr so far.
 programOutput :: Client -> IO Text
@@ -412,23 +532,9 @@ setBreakpoints toEnd client req = do
 data Wait
   = Stopped StoppedBody
   | Finished (Maybe Int)
+  | -- | No stop and no end within the timeout.
+    StillRunning Seconds
   | WaitFailed End
-
-collectStops :: Client -> SnapshotRequest -> IO ([Stop], End)
-collectStops client req = waitForStop client (requestStopTimeout req) >>= go []
-  where
-    go stops waited = case waited of
-      Finished code -> pure (reverse stops, EndFinished code)
-      WaitFailed end -> pure (reverse stops, end)
-      Stopped body -> do
-        stop <- inspectStop client req body
-        let stops' = stop : stops
-        if length stops' >= requestMaxStops req
-          then pure (reverse stops', EndStopLimit)
-          else case stoppedThreadId body of
-            Nothing ->
-              pure (reverse stops', EndFailed "hdb did not say which thread stopped, so mistnet cannot continue")
-            Just thread -> resume client (requestStopTimeout req) ResumeContinue thread >>= go stops'
 
 -- | How the program goes on from a stop.
 data Resume
@@ -502,24 +608,20 @@ waitForStop client seconds = do
                 _ -> loop exitCode
       -- An exit code without a terminated event still means that the program finished.
       timedOut (Just code) = Finished (Just code)
-      timedOut Nothing = WaitFailed (EndTimeout seconds)
+      timedOut Nothing = StillRunning seconds
   loop Nothing
 
 -- | Collect the exception, the stack, the local variables and the values of
 -- the expressions. Lazy variables stay unevaluated: mistnet never expands
 -- them, because an expansion that throws ends the hdb session (hdb issue
 -- #405). Values come from @evaluate@ only.
-inspectStop :: Client -> SnapshotRequest -> StoppedBody -> IO Stop
-inspectStop client req body = do
-  let thread = stoppedThreadId body
-  exception <- case thread of
-    Just t
-      | stoppedReason body == "exception" ->
-          Just <$> query client "exceptionInfo" (object ["threadId" .= t]) fromBody
-    _ -> pure Nothing
-  frames <- case thread of
-    Just t -> stackOf client t
-    Nothing -> pure (Left "hdb did not say which thread stopped")
+inspectStop :: Client -> SnapshotRequest -> Int -> StoppedBody -> IO Stop
+inspectStop client req thread body = do
+  exception <-
+    if stoppedReason body == "exception"
+      then Just <$> query client "exceptionInfo" (object ["threadId" .= thread]) fromBody
+      else pure Nothing
+  frames <- stackOf client thread
   let top = either (const Nothing) (fmap Dap.frameId . listToMaybe) frames
   locals <- maybe (pure (Right [])) (localsOf client) top
   values <- evaluateAll client top (requestExpressions req)

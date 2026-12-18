@@ -17,8 +17,6 @@ module Mistnet.Session
   , Reply (..)
   , Exit (..)
   , Answer (..)
-  , Outcome (..)
-  , Resume (..)
   , startSession
   , stepSession
   , evaluateInSession
@@ -30,14 +28,11 @@ import Control.Concurrent (ThreadId, forkIOWithUnmask, killThread)
 import Control.Concurrent.MVar (MVar, modifyMVarMasked, modifyMVar_, newMVar, withMVar)
 import Control.Concurrent.STM
 import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, onException, try)
-import Control.Monad (void, when)
+import Control.Monad (void)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.Foldable (traverse_)
-import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Mistnet.Dap.Client (Client, disconnect)
-import Mistnet.Dap.Message (stoppedThreadId)
 import Mistnet.Run
 import System.Timeout (timeout)
 
@@ -89,16 +84,6 @@ data Answer
   | -- | The call needs a stop, but the program runs.
     ProgramRuns
   | EndedOnRequest Text
-  deriving (Eq, Show)
-
--- | What happened after a start or a step.
-data Outcome
-  = -- | The program stopped. The number counts the stops of the session.
-    OutcomeStop Int Stop
-  | -- | No stop and no end within the stop timeout. The program still runs.
-    OutcomeRunning Seconds
-  | -- | The program finished, or the session failed. The session is over.
-    OutcomeEnd End
   deriving (Eq, Show)
 
 newSessions :: Seconds -> IO Sessions
@@ -189,101 +174,45 @@ stopSession session = do
   killThread (sessionThread session)
   atomically (void (readTMVar (sessionExit session)))
 
--- | The state of a session thread.
-data State = State
-  { stateThread :: Maybe Int
-  -- ^ 'Just' the thread of the stop. 'Nothing' while the program runs.
-  , stateStops :: Int
-  , stateShown :: Int
-  -- ^ The length of the program output in the answers so far.
-  , statePaths :: [FilePath]
-  -- ^ The paths of the files where hdb has breakpoints.
-  }
-
 -- | The session thread. An answer that ends the session goes out after hdb
 -- has stopped.
 runSession :: Seconds -> SnapshotRequest -> TMVar (Command, TMVar Reply) -> TMVar Reply -> IO Exit
-runSession idle given mailbox first = do
-  (exit, lastReply) <- withConnection given noConnection run
+runSession idle req mailbox first = do
+  (exit, lastReply) <- withRun req $ \run statuses outcome -> answer run first (Started statuses) outcome
   traverse_ (\(replyVar, reply) -> atomically (putTMVar replyVar reply)) lastReply
   pure exit
   where
-    noConnection req failure =
-      pure (ExitEnded, Just (first, Reply (requestProjectRoot req) (Started [] (OutcomeEnd failure) "")))
+    -- Answer with what happened after a start or a step. Then wait for the
+    -- next call, or end the session.
+    answer run replyVar toAnswer outcome = case outcome of
+      OutcomeEnd _ -> endWith run replyVar (toAnswer outcome)
+      _ -> do
+        output <- newOutput run
+        send run replyVar (toAnswer outcome output)
+        loop run
 
-    run req client =
-      setUp client req >>= \case
-        -- No disconnect: the program did not start.
-        Left failure -> do
-          failure' <- withHdbOutput client failure
-          output <- programOutput client
-          lastAnswer first (Started [] (OutcomeEnd failure') output)
-        Right (statuses, paths) -> wait >>= answer (State Nothing 0 0 paths) first (Started statuses)
-      where
-        wait = waitForStop client (requestStopTimeout req)
-        send replyVar = atomically . putTMVar replyVar . Reply (requestProjectRoot req)
-        lastAnswer replyVar final = pure (ExitEnded, Just (replyVar, Reply (requestProjectRoot req) final))
+    -- End the session. Its last answer has the output since the last
+    -- answer.
+    endWith run replyVar toAnswer = do
+      output <- finishRun run
+      pure (ExitEnded, Just (replyVar, Reply (runRoot run) (toAnswer output)))
 
-        -- End the session. Its last answer has the output since the last
-        -- answer.
-        endWith state replyVar toAnswer = do
-          (output, _) <- newOutput client state
-          finish client state
-          lastAnswer replyVar (toAnswer output)
+    send run replyVar = atomically . putTMVar replyVar . Reply (runRoot run)
 
-        -- Answer with what happened after a start or a step. Then wait for
-        -- the next call, or end the session.
-        answer state replyVar toAnswer waited = do
-          (outcome, state') <- settle client req state waited
-          case outcome of
-            OutcomeEnd _ -> endWith state' replyVar (toAnswer outcome)
-            _ -> do
-              (output, state'') <- newOutput client state'
-              send replyVar (toAnswer outcome output)
-              loop state''
-
-        -- Wait for the next call. Without a stop, only a step and the end
-        -- of the session work.
-        loop state =
-          timeout (idle * 1000000) (atomically (takeTMVar mailbox)) >>= \case
-            Nothing -> finish client state >> pure (ExitIdle idle, Nothing)
-            Just (command, replyVar) -> case (command, stateThread state) of
-              (Finish, _) -> endWith state replyVar EndedOnRequest
-              (Step how, Just thread) ->
-                resume client (requestStopTimeout req) how thread >>= answer state replyVar Moved
-              (Step _, Nothing) -> wait >>= answer state replyVar Moved
-              (_, Nothing) -> send replyVar ProgramRuns >> loop state
-              (Evaluate expressions, Just thread) -> do
-                evaluateAtStop client thread expressions >>= send replyVar . Evaluated
-                loop state
-              (Breakpoints specs, Just _) ->
-                replaceBreakpoints client req (statePaths state) specs >>= \case
-                  Right (statuses, paths) -> do
-                    send replyVar (BreakpointsSet statuses)
-                    loop state {statePaths = paths}
-                  Left failure -> endWith state replyVar (Moved (OutcomeEnd failure))
-
--- | The outcome of a wait, and the new state.
-settle :: Client -> SnapshotRequest -> State -> Wait -> IO (Outcome, State)
-settle client req state waited = case waited of
-  Stopped body -> case stoppedThreadId body of
-    Nothing ->
-      pure (OutcomeEnd (EndFailed "hdb did not say which thread stopped, so mistnet cannot go on"), state)
-    Just thread -> do
-      stop <- inspectStop client req body
-      let n = stateStops state + 1
-      pure (OutcomeStop n stop, state {stateThread = Just thread, stateStops = n})
-  Finished code -> pure (OutcomeEnd (EndFinished code), state)
-  WaitFailed (EndTimeout seconds) -> pure (OutcomeRunning seconds, state {stateThread = Nothing})
-  WaitFailed failure -> pure (OutcomeEnd failure, state)
-
--- | The program output since the last answer.
-newOutput :: Client -> State -> IO (Text, State)
-newOutput client state = do
-  output <- programOutput client
-  pure (T.drop (stateShown state) output, state {stateShown = T.length output})
-
--- | Send @disconnect@, unless the program runs: hdb does not answer then.
--- The cleanup of 'withConnection' stops hdb after this.
-finish :: Client -> State -> IO ()
-finish client state = when (isJust (stateThread state)) (disconnect client)
+    -- Wait for the next call. Without a stop, only a step and the end of
+    -- the session work.
+    loop run =
+      timeout (idle * 1000000) (atomically (takeTMVar mailbox)) >>= \case
+        Nothing -> finishRun run >> pure (ExitIdle idle, Nothing)
+        Just (command, replyVar) -> case command of
+          Finish -> endWith run replyVar EndedOnRequest
+          Step how -> stepRun run how >>= answer run replyVar Moved
+          Evaluate expressions -> do
+            values <- evaluateInRun run expressions
+            send run replyVar (maybe ProgramRuns Evaluated values)
+            loop run
+          Breakpoints specs ->
+            setRunBreakpoints run specs >>= \case
+              Just (Right statuses) -> send run replyVar (BreakpointsSet statuses) >> loop run
+              Just (Left failure) -> endWith run replyVar (Moved (OutcomeEnd failure))
+              Nothing -> send run replyVar ProgramRuns >> loop run
