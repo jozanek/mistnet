@@ -206,7 +206,6 @@ runSession req client = do
   configured <- setUp client req
   (statuses, stops, end) <- case configured of
     -- The program did not start, so there is nothing to disconnect from.
-    -- After a failed load, hdb does not answer a disconnect request either.
     -- Stopping hdb ends the session.
     Left end -> pure ([], [], end)
     Right (statuses, _) -> do

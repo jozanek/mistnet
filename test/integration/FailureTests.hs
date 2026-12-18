@@ -31,8 +31,8 @@ failureTests =
             "app/Main.hs:4:18: error:" `T.isInfixOf` text && "No instance for" `T.isInfixOf` text
           assertBool ("color codes in:\n" ++ T.unpack text) (not ("\ESC" `T.isInfixOf` text))
           assertBool ("the list of GHC flags in:\n" ++ T.unpack text) (not ("libdir:" `T.isInfixOf` text))
-          -- After a failed load, hdb does not answer disconnect, so the wait
-          -- for the reply would only cost 2 s.
+          -- After a compile error, hdb does not answer disconnect, so the
+          -- wait for the reply would only cost 2 s.
           sent <- sentDisconnect trace
           assertBool "mistnet sent disconnect after a failed load" (not sent)
     , testCase "a project that cabal cannot load" $ do
@@ -76,6 +76,11 @@ snapshot program change = do
   runSnapshot (change (defaultRequest root "app/Main.hs"))
 
 -- | Did mistnet send a disconnect request? The file is a trace of the DAP
--- messages (@requestTraceFile@).
+-- messages (@requestTraceFile@). The trace must show the launch request,
+-- or the search would prove nothing.
 sentDisconnect :: FilePath -> IO Bool
-sentDisconnect trace = BS.isInfixOf "\"command\":\"disconnect\"" <$> BS.readFile trace
+sentDisconnect trace = do
+  bytes <- BS.readFile trace
+  let sent command = ("\"command\":\"" <> command <> "\"") `BS.isInfixOf` bytes
+  assertBool ("no launch request in " ++ trace) (sent "launch")
+  pure (sent "disconnect")
