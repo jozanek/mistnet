@@ -14,9 +14,9 @@ text output is in `Mistnet.Render`.
 | `Mistnet.Dap.Client` | The TCP connection, a reader thread, requests, events, output and the trace file. |
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
 | `Mistnet.Signals` | Stop hdb when SIGTERM or SIGINT stops mistnet. |
-| `Mistnet.Snapshot` | One snapshot session: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. Also the parts of a session (start hdb, set up, wait, inspect, resume, evaluate, replace breakpoints), which `Mistnet.Session` uses too. |
+| `Mistnet.Snapshot` | One snapshot session: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. Also the parts of a session (start hdb, set up, wait, inspect, resume, evaluate, replace breakpoints), which `Mistnet.Session` uses too. It turns three parts of hdb's answers at a stop into mistnet's own types (see "hdb's conventions in the core"). |
 | `Mistnet.Session` | The debug session with state: one thread per session, its mailbox, and the idle time. |
-| `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. |
+| `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. It imports no `Mistnet.Dap` module. |
 | `Mistnet.Options` | Check the input of both interfaces, and build the request. Also the breakpoint syntax. |
 | `Mistnet.Cli` | The command line: `mistnet snapshot` and `mistnet mcp`. |
 | `Mistnet.Mcp`, `Mistnet.Mcp.Tool` | The MCP server and its tools: `snapshot` and the five session tools. |
@@ -153,6 +153,12 @@ CONDITION]`.
 
 - **Own DAP types.** mistnet does not depend on the `dap` package. It
   decodes only the messages and the fields that it uses.
+- **hdb's conventions in the core.** `Mistnet.Snapshot` turns three parts
+  of hdb's answers at a stop into its own types: the result of an
+  expression (`Evaluation`), a local variable that the program has not
+  evaluated yet (`Local` without a value), and the stack frames without
+  the frame ID (`Frame`). So `Mistnet.Render` does not read these
+  conventions. The comments on these types give hdb's rules.
 - **No expansion of lazy variables.** A `variables` request on a lazy
   variable forces it. If the value throws, the hdb session ends (hdb issue
   #405). So the locals show `_` for a value that is not evaluated yet, and

@@ -119,23 +119,16 @@ sample =
         [ Stop
             { stopReason = "breakpoint"
             , stopException = Nothing
-            , stopFrames = [StackFrame 1 "Main.report" (Just "/work/demo/app/Main.hs") 17 3]
-            , stopLocals = [Variable "item" (Just "Item") "_" True, Variable "doubled" (Just "Int") "6" False]
+            , stopFrames = [Frame "Main.report" (Just "/work/demo/app/Main.hs") 17 3]
+            , stopLocals = [Local "item" (Just "Item") Nothing, Local "doubled" (Just "Int") (Just "6")]
             , stopValues =
-                [ ("itemName item", Right (EvaluateResult "\"apple\"" (Just "String")))
+                [ ("itemName item", Typed "\"apple\"" "String")
                 ,
                   ( "x"
-                  , Right
-                      ( EvaluateResult
-                          "boom\n\nHasCallStack backtrace:\n  error, called at /work/demo/app/Main.hs:4:23 in main:Main\n"
-                          (Just "SomeException")
-                      )
+                  , Threw "boom\n\nHasCallStack backtrace:\n  error, called at /work/demo/app/Main.hs:4:23 in main:Main\n"
                   )
-                ,
-                  ( "y"
-                  , Right (EvaluateResult "<interactive>:1:1: error: [GHC-88464]\n    Variable not in scope: y" (Just ""))
-                  )
-                , ("z", Left "hdb did not answer the evaluate request within 30 s")
+                , ("y", Untyped "<interactive>:1:1: error: [GHC-88464]\n    Variable not in scope: y")
+                , ("z", CouldNotEvaluate "hdb did not answer the evaluate request within 30 s")
                 ]
             , stopProblems = []
             }

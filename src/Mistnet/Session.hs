@@ -36,7 +36,7 @@ import Data.Foldable (traverse_)
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Mistnet.Dap.Client (Client, Seconds, disconnect)
+import Mistnet.Dap.Client (Client, disconnect)
 import Mistnet.Dap.Message (stoppedThreadId)
 import Mistnet.Snapshot
 import System.Timeout (timeout)
@@ -84,7 +84,7 @@ data Reply
 data Answer
   = Started [BreakpointStatus] Outcome Text
   | Moved Outcome Text
-  | Evaluated [(Text, Either Text EvaluateResult)]
+  | Evaluated [(Text, Evaluation)]
   | BreakpointsSet [BreakpointStatus]
   | -- | The call needs a stop, but the program runs.
     ProgramRuns
