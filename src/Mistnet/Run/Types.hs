@@ -201,7 +201,7 @@ runFailed (EndFailed _) = True
 
 -- | Why mistnet could not start or go on with a run, or could not get a
 -- part of a stop. A text in it comes from hdb, from an exception or from a
--- decoder.
+-- decoder (aeson's or mistnet's own).
 data Failure
   = -- | No hdb at the given path, or on PATH ('Nothing').
     NoHdb (Maybe FilePath)
