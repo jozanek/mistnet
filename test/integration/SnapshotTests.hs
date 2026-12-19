@@ -48,6 +48,26 @@ snapshotTests =
     , golden "counter-to-the-end" "counter" id
     , golden "counter-line-without-code" "counter" $ \r ->
         r {requestBreakpoints = [breakpointAt "app/Main.hs" 2]}
+    , -- Line 12 has three places to stop. Line 11 has dead code, so hdb gives
+      -- no reply for it. Line 40 is past the end of the file.
+      golden "bindings-breakpoints" "bindings" $ \r ->
+        r {requestBreakpoints = [breakpointAt "app/Main.hs" line | line <- [12, 5, 11, 40]]}
+    , -- hdb 0.15.0.0 does not support a hit count together with a condition.
+      golden "bindings-skip-and-condition" "bindings" $ \r ->
+        r
+          { requestBreakpoints =
+              [ (breakpointAt "app/Main.hs" 12) {breakpointSkip = Just 1, breakpointCondition = Just "r > 1"}
+              , breakpointAt "app/Main.hs" 5
+              ]
+          }
+    , testCase "a line with dead code between two breakpoints at one line" $ do
+        root <- makeAbsolute ("test/integration/programs" </> "bindings")
+        let req =
+              (defaultRequest root "app/Main.hs")
+                { requestBreakpoints = [breakpointAt "app/Main.hs" line | line <- [5, 11, 5]]
+                }
+        result <- runSnapshot (defaultSnapshot req)
+        map statusAnswer (resultBreakpoints result) @?= [Verified (Just 5), NoAnswer, Verified (Just 5)]
     , golden "thunk-throws" "thunk" $ \r ->
         r {requestBreakpoints = [breakpointAt "app/Main.hs" 7], requestExpressions = ["x", "1 + 1"]}
     , golden "crash-uncaught-stop" "crash" $ \r ->

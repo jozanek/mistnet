@@ -133,6 +133,8 @@ data BreakpointAnswer
     CannotStop (Maybe PathHint)
   | -- | hdb sent no answer for this breakpoint.
     NoAnswer
+  | -- | mistnet cannot tell which answer of hdb is for this breakpoint.
+    Unmatched
   deriving (Eq, Show)
 
 -- | What to try for a file outside the project folder, when hdb may know

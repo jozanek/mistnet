@@ -27,7 +27,7 @@ scriptedTests =
         withProject $ \root -> do
           let spec = breakpointAt "app/Main.hs" 5
               script =
-                startUp [on "setBreakpoints" [breakpointReply True]] [stopped]
+                startUp (on "setBreakpoints" [breakpointReply True] : locations [Just 5]) [stopped]
                   ++ stopSteps root
                   ++ [ on
                          "continue"
@@ -135,19 +135,25 @@ scriptedTests =
         withProject $ \root -> do
           let lib = takeDirectory root </> "lib" </> "Lib.hs"
               script =
-                startUp [on "setBreakpoints" [breakpointReply False], on "setBreakpoints" [breakpointReply True]] [Emit "terminated" Null]
+                startUp
+                  ([on "setBreakpoints" [breakpointReply False], on "setBreakpoints" [breakpointReply True]] ++ locations [Just 5])
+                  [Emit "terminated" Null]
                   ++ [disconnected]
           scripted <- runScripted root (\r -> r {requestBreakpoints = [breakpointAt lib 5]}) 1 script
           scriptedReport scripted @?= []
           resultBreakpoints (scriptedResult scripted) @?= [BreakpointStatus (breakpointAt lib 5) (Verified (Just 5))]
           [argument "source" arguments >>= argument "path" | ("setBreakpoints", arguments) <- scriptedRequests scripted]
             @?= [Just lib, Just (root </> ".." </> "lib" </> "Lib.hs")]
+          -- The locations are for the path that hdb verified.
+          locationRequests (scriptedRequests scripted) @?= [(Just (root </> ".." </> "lib" </> "Lib.hs"), Just 5)]
     , testCase "breakpoints of one file, written in three ways, go in one request" $
         withProject $ \root -> do
           let absolute = root </> "app" </> "Main.hs"
               specs = [breakpointAt "app/Main.hs" 7, breakpointAt absolute 17, breakpointAt "app/../app/Main.hs" 9]
               script =
-                startUp [on "setBreakpoints" [Respond (breakpointsAt [7, 17, 9])]] [Emit "terminated" Null]
+                startUp
+                  (on "setBreakpoints" [Respond (breakpointsAt [7, 17, 9])] : locations [Just 7, Just 17, Just 9])
+                  [Emit "terminated" Null]
                   ++ [disconnected]
           scripted <- runScripted root (\r -> r {requestBreakpoints = specs}) 1 script
           scriptedReport scripted @?= []
@@ -157,29 +163,82 @@ scriptedTests =
                 , BreakpointStatus (breakpointAt "app/../app/Main.hs" 9) (Verified (Just 9))
                 ]
           breakpointCounts (scriptedRequests scripted) @?= [Just 3]
+          map snd (locationRequests (scriptedRequests scripted)) @?= [Just 7, Just 17, Just 9]
     , testCase "a breakpoint in a file outside the project folder that hdb never verifies gets a hint" $
         withProject $ \root -> do
           let lib = takeDirectory root </> "lib" </> "Lib.hs"
               -- mistnet keeps the first reply: the second one has a message.
               second = Respond (object ["breakpoints" .= [object ["verified" .= False, "message" .= String "other"]]])
               script =
-                startUp [on "setBreakpoints" [breakpointReply False], on "setBreakpoints" [second]] [Emit "terminated" Null]
+                startUp
+                  ([on "setBreakpoints" [breakpointReply False], on "setBreakpoints" [second]] ++ locations [Nothing])
+                  [Emit "terminated" Null]
                   ++ [disconnected]
           scripted <- runScripted root (\r -> r {requestBreakpoints = [breakpointAt lib 5]}) 1 script
           scriptedReport scripted @?= []
           resultBreakpoints (scriptedResult scripted)
             @?= [BreakpointStatus (breakpointAt lib 5) (CannotStop (Just TryCabalProjectPath))]
+          -- The locations are for the path of the reply that mistnet keeps: the first one.
+          locationRequests (scriptedRequests scripted) @?= [(Just lib, Just 5)]
+    , testGroup
+        "the replies of hdb for breakpoints at lines with several places to stop, or with no code"
+        [ testCase name $
+            withProject $ \root -> do
+              answers <- answersOf root breakpoints replies
+              answers @?= expected
+        | (name, breakpoints, replies, expected) <-
+            [
+              ( "a line with three places to stop does not move the next breakpoint"
+              , [(12, Just 12), (5, Just 5)]
+              , [Just 12, Just 12, Just 12, Just 5]
+              , [Verified (Just 12), Verified (Just 5)]
+              )
+            ,
+              ( "a line without code after a line with three places to stop"
+              , [(12, Just 12), (40, Nothing)]
+              , [Just 12, Just 12, Just 12, Nothing]
+              , [Verified (Just 12), CannotStop Nothing]
+              )
+            ,
+              ( "a line with dead code gets no reply, and the next line gets its own"
+              , [(11, Just 11), (40, Nothing)]
+              , [Nothing]
+              , [NoAnswer, CannotStop Nothing]
+              )
+            ]
+        ]
+    , testCase "hdb refuses breakpointLocations: mistnet cannot tell the answers apart" $
+        withProject $ \root -> do
+          let script =
+                startUp
+                  [ on "setBreakpoints" [Respond (breakpointsReply [Just 5, Just 6])]
+                  , on "breakpointLocations" [Refuse "not supported"]
+                  , on "breakpointLocations" [Refuse "not supported"]
+                  ]
+                  [Emit "terminated" Null]
+                  ++ [disconnected]
+              specs = [breakpointAt "app/Main.hs" 5, breakpointAt "app/Main.hs" 6]
+          scripted <- runScripted root (\r -> r {requestBreakpoints = specs}) 1 script
+          scriptedReport scripted @?= []
+          map statusAnswer (resultBreakpoints (scriptedResult scripted)) @?= [Unmatched, Unmatched]
+          resultEnd (scriptedResult scripted) @?= RunEnded (EndFinished Nothing)
+    , testCase "replies of hdb that do not fit the lines of the breakpoints: mistnet cannot tell the answers apart" $
+        withProject $ \root -> do
+          -- The second reply is left over.
+          answers <- answersOf root [(5, Just 5)] [Just 5, Nothing]
+          answers @?= [Unmatched]
     , testCase "a session removes the old breakpoints before it sets the new ones" $
         withProject $ \root -> do
           let main = root </> "app" </> "Main.hs"
               lib = takeDirectory root </> "lib" </> "Lib.hs"
               script =
-                startUp [on "setBreakpoints" [breakpointReply True]] [stopped]
+                startUp (on "setBreakpoints" [breakpointReply True] : locations [Just 5]) [stopped]
                   ++ stopSteps root
                   ++ [ on "setBreakpoints" [Respond (breakpointsAt [])]
                      , on "setBreakpoints" [Respond (breakpointsAt [9])]
-                     , disconnected
                      ]
+                  ++ locations [Just 9]
+                  ++ [disconnected]
           withPeer script $ \peer -> do
             sessions <- newSessionsWith (peerConnector peer) 600
             flip finally (closeSessions sessions) $ do
@@ -252,13 +311,28 @@ disconnected = on "disconnect" [Respond Null]
 -- | The reply to a @setBreakpoints@ request with one breakpoint. A breakpoint
 -- that is verified is at line 5.
 breakpointReply :: Bool -> Action
-breakpointReply verified =
-  Respond (object ["breakpoints" .= [object (("verified" .= verified) : ["line" .= int 5 | verified])]])
+breakpointReply verified = Respond (breakpointsReply [if verified then Just 5 else Nothing])
 
 -- | The body of the reply to a @setBreakpoints@ request: a verified
 -- breakpoint at each line.
 breakpointsAt :: [Int] -> Value
-breakpointsAt lines' = object ["breakpoints" .= [object ["verified" .= True, "line" .= int line] | line <- lines']]
+breakpointsAt = breakpointsReply . map Just
+
+-- | The body of the reply to a @setBreakpoints@ request with one reply for
+-- each element: a verified breakpoint at the line, or, for 'Nothing', a
+-- breakpoint that is not verified and has no line.
+breakpointsReply :: [Maybe Int] -> Value
+breakpointsReply replies = object ["breakpoints" .= map reply replies]
+  where
+    reply = maybe (object ["verified" .= False]) (\line -> object ["verified" .= True, "line" .= int line])
+
+-- | The @breakpointLocations@ requests of one file, one for each breakpoint,
+-- in the order of the breakpoints. A location is the line where hdb can
+-- stop. A line without code has none.
+locations :: [Maybe Int] -> [Step]
+locations found = [on "breakpointLocations" [location line] | line <- found]
+  where
+    location line = Respond (object ["breakpoints" .= [object ["line" .= int l] | Just l <- [line]]])
 
 -- | A @stopped@ event of thread 1.
 stopped :: Action
@@ -302,6 +376,13 @@ int = Number . fromIntegral
 argument :: FromJSON a => Key -> Value -> Maybe a
 argument key = parseMaybe (withObject "arguments" (.: key))
 
+-- | The path and the line of each @breakpointLocations@ request.
+locationRequests :: [(Text, Value)] -> [(Maybe FilePath, Maybe Int)]
+locationRequests requests =
+  [ (argument "source" arguments >>= argument "path", argument "line" arguments)
+  | ("breakpointLocations", arguments) <- requests
+  ]
+
 -- | The number of breakpoints in each @setBreakpoints@ request.
 breakpointCounts :: [(Text, Value)] -> [Maybe Int]
 breakpointCounts requests =
@@ -329,6 +410,24 @@ runScripted root change limit script =
   withPeer script $ \peer -> do
     result <- runSnapshotWith (peerConnector peer) (SnapshotRequest (change (scriptedRequest root)) limit)
     Scripted result <$> peerRequests peer <*> peerReport peer
+
+-- | The answers for breakpoints in @app/Main.hs@. Each breakpoint has its
+-- line and the location that the peer gives for it ('locations'). The peer
+-- gives these replies to the @setBreakpoints@ request (see
+-- 'breakpointsReply'). The test checks the lines of the
+-- @breakpointLocations@ requests.
+answersOf :: FilePath -> [(Int, Maybe Int)] -> [Maybe Int] -> IO [BreakpointAnswer]
+answersOf root breakpoints replies = do
+  let script =
+        startUp
+          (on "setBreakpoints" [Respond (breakpointsReply replies)] : locations (map snd breakpoints))
+          [Emit "terminated" Null]
+          ++ [disconnected]
+      specs = [breakpointAt "app/Main.hs" line | (line, _) <- breakpoints]
+  scripted <- runScripted root (\r -> r {requestBreakpoints = specs}) 1 script
+  scriptedReport scripted @?= []
+  map snd (locationRequests (scriptedRequests scripted)) @?= map (Just . fst) breakpoints
+  pure (map statusAnswer (resultBreakpoints (scriptedResult scripted)))
 
 -- | A project folder with the files of the tests, and a folder @lib@ next to
 -- it. The action gets the real path of the project folder.

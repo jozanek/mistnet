@@ -78,6 +78,7 @@ renderTests =
               \ write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
             )
           , (NoAnswer, "not verified: hdb sent no answer for this breakpoint")
+          , (Unmatched, "unknown: mistnet cannot tell which answer of hdb is for this breakpoint")
           ]
     , testCase "the answers of a session while the program runs" $ do
         let stillRuns =

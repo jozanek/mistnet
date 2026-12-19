@@ -1,0 +1,15 @@
+Breakpoints:
+  app/Main.hs:12  verified
+  app/Main.hs:5  verified
+  app/Main.hs:11  not verified: hdb sent no answer for this breakpoint
+  app/Main.hs:40  not verified: hdb cannot stop at this line
+
+Stop 1: breakpoint
+  Stack:
+    Main.main  app/Main.hs:5:3
+  Locals:
+    _result :: IO () = <fn> :: IO ()
+
+Program output: none
+
+End: mistnet ended the session after 1 stop. The program did not finish.

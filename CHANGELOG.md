@@ -19,6 +19,16 @@
   text now ends with `mistnet failed: hdb closed the connection`, and the
   exit code is 1. Before, the text said that mistnet ended the session, and
   the exit code was 0.
+- The text of the breakpoints of one file is now right when a line has more
+  than one place to stop, for example a line with a `where` binding. hdb
+  sends several replies for such a line. mistnet gave them to the wrong
+  breakpoints. A breakpoint at line 5 could show as `verified, hdb moved it
+  to line 12`. A line with code could show as `hdb sent no answer`.
+  Now mistnet asks hdb with `breakpointLocations` where each breakpoint can
+  stop. It uses this to match the replies to the breakpoints. When it
+  cannot match them, the text says `unknown: mistnet cannot tell which
+  answer of hdb is for this breakpoint`. This holds for `snapshot` and for
+  `session_breakpoints`.
 
 ## 0.2.0.0 (2026-12-16)
 
