@@ -99,7 +99,7 @@ scriptedTests =
           scripted <- runScripted root (\r -> r {requestExpressions = ["x"]}) 1 script
           scriptedReport scripted @?= []
           let result = scriptedResult scripted
-          resultEnd result @?= StopLimit
+          resultEnd result @?= RunEnded (EndFailed (ClientFailure (Closed ClosedByHdb)))
           case resultStops result of
             [stop] -> do
               stopProblems stop @?= [ClientFailure (Closed ClosedByHdb)]
@@ -111,6 +111,15 @@ scriptedTests =
               -- for the evaluation after it.
               stopValues stop @?= [("x", CouldNotEvaluate (ClientFailure (Closed ClosedByHdb)))]
             other -> assertFailure ("expected one stop, got " ++ show other)
+    , testCase "the connection closes during an evaluation at the last stop" $
+        withProject $ \root -> do
+          let script = atFirstStop root ++ [on "evaluate" [Hangup]]
+              closed = ClientFailure (Closed ClosedByHdb)
+          scripted <- runScripted root (\r -> r {requestExpressions = ["x"]}) 1 script
+          scriptedReport scripted @?= []
+          let result = scriptedResult scripted
+          resultStops result @?= [(firstStop root) {stopValues = [("x", CouldNotEvaluate closed)]}]
+          resultEnd result @?= RunEnded (EndFailed closed)
     , testCase "the connection closes while the program goes on" $
         withProject $ \root -> do
           -- hdb replies to continue before it waits for the program. So an hdb

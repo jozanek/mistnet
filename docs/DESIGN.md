@@ -56,7 +56,8 @@ text output is in `Mistnet.Render`.
 
    Then `continue`, until the stop limit. A `stopped` event without a
    thread ID ends the run: mistnet needs the thread to look at the stop
-   and to go on.
+   and to go on. When the connection closes during the last stop, the
+   snapshot keeps the stop, but it ends as failed, not at the stop limit.
 9. `disconnect`, with a wait of 2 seconds. After a stop timeout, skip it:
    the program still runs, and hdb cannot answer then. Also skip it when a
    step before 8 failed: the program did not start. hdb does not answer
@@ -131,8 +132,8 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
 
 - **CLI:** `mistnet snapshot` prints the text on stdout. Exit codes: 0
   when the snapshot ran (also after a stop timeout), 1 when mistnet could
-  not run the program (for example a compile error, or no hdb), 2 for wrong
-  input, 143 after SIGTERM.
+  not run the program (for example a compile error, or no hdb) or when the
+  connection to hdb closed, 2 for wrong input, 143 after SIGTERM.
 - **MCP:** `mistnet mcp` runs an MCP server on stdio. The tool `snapshot`
   has the CLI options that an agent uses: `project`, `entry`, `args`,
   `breakpoints`, `exceptions` (`none`, `uncaught` or `all`),

@@ -15,6 +15,10 @@
   value, for example
   `_exception :: SomeException = Prelude.head: empty list`. Before, the
   text said that the evaluation threw an exception.
+- When hdb dies while mistnet looks at the last stop of a snapshot, the
+  text now ends with `mistnet failed: hdb closed the connection`, and the
+  exit code is 1. Before, the text said that mistnet ended the session, and
+  the exit code was 0.
 
 ## 0.2.0.0 (2026-12-16)
 
