@@ -2,13 +2,27 @@
 -- the stack, the local variables and the values of expressions at each
 -- stop, and end the run.
 module Mistnet.Snapshot
-  ( SnapshotResult (..)
+  ( SnapshotRequest (..)
+  , defaultSnapshot
+  , SnapshotResult (..)
   , runSnapshot
   ) where
 
 import Data.Text (Text)
 import Mistnet.Run
 import Mistnet.Run.Types
+
+-- | A snapshot: the request that starts its run, and the stop limit.
+data SnapshotRequest = SnapshotRequest
+  { snapshotRunRequest :: RunRequest
+  , snapshotStopLimit :: Int
+  -- ^ The snapshot ends after this many stops.
+  }
+  deriving (Eq, Show)
+
+-- | A snapshot that ends after the first stop.
+defaultSnapshot :: RunRequest -> SnapshotRequest
+defaultSnapshot req = SnapshotRequest {snapshotRunRequest = req, snapshotStopLimit = 1}
 
 data SnapshotResult = SnapshotResult
   { resultProjectRoot :: FilePath
@@ -23,14 +37,14 @@ data SnapshotResult = SnapshotResult
 -- | Run one snapshot: let the program go on from each stop, until the stop
 -- limit. hdb stops at the end, also after an exception or a signal.
 runSnapshot :: SnapshotRequest -> IO SnapshotResult
-runSnapshot req = withRun req $ \run statuses first -> do
+runSnapshot req = withRun (snapshotRunRequest req) $ \run statuses first -> do
   (stops, end) <- collect run [] first
   output <- finishRun run
   pure (SnapshotResult (runRoot run) statuses stops output end)
   where
     collect run stops outcome = case outcome of
       OutcomeStop n stop
-        | n >= requestMaxStops req -> pure (reverse (stop : stops), EndStopLimit)
+        | n >= snapshotStopLimit req -> pure (reverse (stop : stops), EndStopLimit)
         | otherwise -> stepRun run ResumeContinue >>= collect run (stop : stops)
       -- The program still runs.
       OutcomeRunning seconds -> pure (reverse stops, EndTimeout seconds)

@@ -76,11 +76,13 @@ handleTool sessions _ tool =
   ContentText <$> case tool of
     Snapshot {project, entry, args, breakpoints, exceptions, expressions, stops, timeout} ->
       withRequest
-        (toolOptions project entry args breakpoints exceptions expressions stops timeout)
+        buildSnapshotRequest
+        (toolOptions project entry args breakpoints exceptions expressions timeout) {optionsStops = stops}
         (fmap renderSnapshot . runSnapshot)
     SessionStart {project, entry, args, breakpoints, exceptions, expressions, timeout} ->
       withRequest
-        (toolOptions project entry args breakpoints exceptions expressions Nothing timeout)
+        buildRunRequest
+        (toolOptions project entry args breakpoints exceptions expressions timeout)
         (fmap renderSessionReply . startSession sessions)
     SessionStep {action} -> renderSessionReply <$> stepSession sessions (toResume action)
     SessionEvaluate {expressions} -> case fromMaybe [] expressions of
@@ -91,7 +93,7 @@ handleTool sessions _ tool =
       Right specs -> renderSessionReply <$> setSessionBreakpoints sessions specs
     SessionEnd -> renderSessionReply <$> endSession sessions
   where
-    withRequest options run = buildRequest options >>= either (pure . ("mistnet: " <>)) run
+    withRequest build options run = build options >>= either (pure . ("mistnet: " <>)) run
     toResume Continue = ResumeContinue
     toResume Next = ResumeNext
     toResume StepIn = ResumeStepIn
@@ -104,9 +106,8 @@ toolOptions ::
   Maybe ExceptionChoice ->
   Maybe [Text] ->
   Maybe Int ->
-  Maybe Int ->
   Options
-toolOptions project entry args breakpoints exceptions expressions stops timeout =
+toolOptions project entry args breakpoints exceptions expressions timeout =
   defaultOptions
     { optionsProject = T.unpack <$> project
     , optionsEntry = T.unpack <$> entry
@@ -114,7 +115,6 @@ toolOptions project entry args breakpoints exceptions expressions stops timeout 
     , optionsBreakpoints = fromMaybe [] breakpoints
     , optionsExceptions = maybe NoExceptionStops toExceptionStops exceptions
     , optionsExpressions = fromMaybe [] expressions
-    , optionsStops = stops
     , optionsTimeout = timeout
     }
   where

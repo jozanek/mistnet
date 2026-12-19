@@ -1,12 +1,13 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The options of a snapshot, as both interfaces take them, and their
--- check. The CLI and the MCP server both use this module, so they accept
--- the same input and give the same error messages.
+-- | The options of a snapshot and of a session start, and their check.
+-- The CLI and the MCP server both use this module, so they accept the
+-- same input and give the same error messages.
 module Mistnet.Options
   ( Options (..)
   , defaultOptions
-  , buildRequest
+  , buildRunRequest
+  , buildSnapshotRequest
   , parseBreakpointSpec
   ) where
 
@@ -16,6 +17,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Mistnet.Run.Types
+import Mistnet.Snapshot (SnapshotRequest (..), defaultSnapshot)
 import System.Directory (doesDirectoryExist, doesFileExist, makeAbsolute)
 import System.FilePath ((</>))
 
@@ -53,10 +55,11 @@ defaultOptions =
     , optionsTrace = Nothing
     }
 
--- | Check the options, and build the request. 'Left' is a message about
--- wrong input.
-buildRequest :: Options -> IO (Either Text SnapshotRequest)
-buildRequest options = do
+-- | Check the options, and build the request that starts a run. 'Left' is
+-- a message about wrong input. It ignores 'optionsStops': a session start
+-- has no stop limit.
+buildRunRequest :: Options -> IO (Either Text RunRequest)
+buildRunRequest options = do
   root <- makeAbsolute (fromMaybe "." (optionsProject options))
   rootExists <- doesDirectoryExist root
   if not rootExists
@@ -67,7 +70,6 @@ buildRequest options = do
         entryFile <- entry
         let defaults = defaultRequest root entryFile
         specs <- traverse parseBreakpointSpec (optionsBreakpoints options)
-        stops <- atLeastOne "the number of stops" (requestMaxStops defaults) (optionsStops options)
         stopTimeout <- atLeastOne "the timeout" (requestStopTimeout defaults) (optionsTimeout options)
         loadTimeout <- atLeastOne "the load timeout" (requestLoadTimeout defaults) (optionsLoadTimeout options)
         pure
@@ -76,12 +78,21 @@ buildRequest options = do
             , requestBreakpoints = specs
             , requestExceptionStops = optionsExceptions options
             , requestExpressions = optionsExpressions options
-            , requestMaxStops = stops
             , requestStopTimeout = stopTimeout
             , requestLoadTimeout = loadTimeout
             , requestHdb = optionsHdb options
             , requestTraceFile = optionsTrace options
             }
+
+-- | Check the options, and build the request of a snapshot: the request
+-- that starts the run, and the stop limit.
+buildSnapshotRequest :: Options -> IO (Either Text SnapshotRequest)
+buildSnapshotRequest options = do
+  built <- buildRunRequest options
+  pure $ do
+    defaults <- defaultSnapshot <$> built
+    stops <- atLeastOne "the number of stops" (snapshotStopLimit defaults) (optionsStops options)
+    pure defaults {snapshotStopLimit = stops}
 
 findEntry :: FilePath -> Maybe FilePath -> IO (Either Text FilePath)
 findEntry root (Just entry) = do

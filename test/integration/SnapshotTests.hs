@@ -40,11 +40,10 @@ snapshotTests =
           { requestBreakpoints = [(breakpointAt "app/Main.hs" 17) {breakpointSkip = Just 1}]
           , requestExpressions = ["itemName item"]
           }
-    , golden "counter-two-stops" "counter" $ \r ->
+    , goldenStops "counter-two-stops" "counter" 2 $ \r ->
         r
           { requestBreakpoints = [breakpointAt "app/Main.hs" 17]
           , requestExpressions = ["itemName item"]
-          , requestMaxStops = 2
           }
     , golden "counter-to-the-end" "counter" id
     , golden "counter-line-without-code" "counter" $ \r ->
@@ -56,7 +55,8 @@ snapshotTests =
     , golden "crash-no-stop" "crash" id
     , testCase "a project folder with .. in its path" $ do
         root <- makeAbsolute ("test/integration/programs" </> "crash" </> ".." </> "counter")
-        result <- runSnapshot (defaultRequest root "app/Main.hs") {requestBreakpoints = [breakpointAt "app/Main.hs" 17]}
+        let req = (defaultRequest root "app/Main.hs") {requestBreakpoints = [breakpointAt "app/Main.hs" 17]}
+        result <- runSnapshot (defaultSnapshot req)
         map statusVerified (resultBreakpoints result) @?= [True]
     , testCase "a project folder and a breakpoint file behind a symbolic link" $ do
         programs <- makeAbsolute "test/integration/programs"
@@ -65,30 +65,31 @@ snapshotTests =
         linked <- doesPathExist link
         unless linked (createDirectoryLink programs link)
         result <-
-          runSnapshot
-            (defaultRequest (link </> "outside") "app/Main.hs")
-              { requestBreakpoints = [breakpointAt "app/Main.hs" 6, breakpointAt (link </> "outside-lib/src/Lib.hs") 4]
-              }
+          runSnapshot $
+            defaultSnapshot
+              (defaultRequest (link </> "outside") "app/Main.hs")
+                { requestBreakpoints = [breakpointAt "app/Main.hs" 6, breakpointAt (link </> "outside-lib/src/Lib.hs") 4]
+                }
         map statusVerified (resultBreakpoints result) @?= [True, True]
     , testCase "a relative and an absolute path to one file keep all breakpoints" $ do
         root <- makeAbsolute ("test/integration/programs" </> "counter")
-        result <-
-          runSnapshot
-            (defaultRequest root "app/Main.hs")
-              { requestBreakpoints = [breakpointAt "app/Main.hs" 7, breakpointAt (root </> "app/Main.hs") 17]
-              , requestMaxStops = 4
-              }
+        let req =
+              (defaultRequest root "app/Main.hs")
+                { requestBreakpoints = [breakpointAt "app/Main.hs" 7, breakpointAt (root </> "app/Main.hs") 17]
+                }
+        result <- runSnapshot (SnapshotRequest req 4)
         map statusVerified (resultBreakpoints result) @?= [True, True]
         [frameLine frame | Stop {stopFrames = frame : _} <- resultStops result] @?= [7, 17, 17, 17]
     , testCase "an absolute path outside the project folder works like the path with .." $ do
         root <- makeAbsolute ("test/integration/programs" </> "outside")
         lib <- makeAbsolute ("test/integration/programs" </> "outside-lib/src/Lib.hs")
         let run file =
-              runSnapshot
-                (defaultRequest root "app/Main.hs")
-                  { requestBreakpoints = [breakpointAt file 4]
-                  , requestExpressions = ["n"]
-                  }
+              runSnapshot $
+                defaultSnapshot
+                  (defaultRequest root "app/Main.hs")
+                    { requestBreakpoints = [breakpointAt file 4]
+                    , requestExpressions = ["n"]
+                    }
         relative <- run "../outside-lib/src/Lib.hs"
         absolute <- run lib
         map statusVerified (resultBreakpoints absolute) @?= [True]
@@ -107,16 +108,22 @@ snapshotTests =
           (root </> "cabal.project")
           ("packages: . " ++ (programs </> "outside-lib") ++ "\nwith-compiler: ghc-9.14.1\n")
         result <-
-          runSnapshot
-            (defaultRequest root "app/Main.hs")
-              { requestBreakpoints = [breakpointAt (programs </> "outside-lib/src/Lib.hs") 4]
-              }
+          runSnapshot $
+            defaultSnapshot
+              (defaultRequest root "app/Main.hs")
+                { requestBreakpoints = [breakpointAt (programs </> "outside-lib/src/Lib.hs") 4]
+                }
         map statusVerified (resultBreakpoints result) @?= [True]
     ]
 
-golden :: String -> FilePath -> (SnapshotRequest -> SnapshotRequest) -> TestTree
-golden name program change =
+-- | A golden test of a snapshot that ends after the first stop.
+golden :: String -> FilePath -> (RunRequest -> RunRequest) -> TestTree
+golden name program = goldenStops name program 1
+
+-- | A golden test of a snapshot that ends after this many stops.
+goldenStops :: String -> FilePath -> Int -> (RunRequest -> RunRequest) -> TestTree
+goldenStops name program stops change =
   goldenVsString name ("test/integration/golden" </> name <> ".txt") $ do
     root <- makeAbsolute ("test/integration/programs" </> program)
-    result <- runSnapshot (change (defaultRequest root "app/Main.hs"))
+    result <- runSnapshot (SnapshotRequest (change (defaultRequest root "app/Main.hs")) stops)
     pure (BL.fromStrict (TE.encodeUtf8 (renderSnapshot result)))

@@ -99,9 +99,9 @@ closeSessions sessions = modifyMVar_ (sessionsLast sessions) $ \old -> do
 
 -- | Start a session: load the project, set the breakpoints, and run the
 -- program to its first stop. An open session ends first. The request gives
--- the stop timeout for each wait. Its expressions are evaluated at each
--- stop; its stop limit does not count.
-startSession :: Sessions -> SnapshotRequest -> IO Reply
+-- the stop timeout for each wait, and the expressions to evaluate at each
+-- stop.
+startSession :: Sessions -> RunRequest -> IO Reply
 startSession sessions req = do
   -- The new session becomes the last session before the wait for its first
   -- answer, and no exception can come between the two steps. So a later
@@ -177,7 +177,7 @@ stopSession session = do
 
 -- | The session thread. An answer that ends the session goes out after hdb
 -- has stopped.
-runSession :: Seconds -> SnapshotRequest -> TMVar (Command, TMVar Reply) -> TMVar Reply -> IO Exit
+runSession :: Seconds -> RunRequest -> TMVar (Command, TMVar Reply) -> TMVar Reply -> IO Exit
 runSession idle req mailbox first = do
   (exit, lastReply) <- withRun req $ \run statuses outcome -> answer run first (Started statuses) outcome
   traverse_ (\(replyVar, reply) -> atomically (putTMVar replyVar reply)) lastReply

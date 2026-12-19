@@ -15,11 +15,11 @@ text output is in `Mistnet.Render`.
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
 | `Mistnet.Signals` | Stop hdb when SIGTERM or SIGINT stops mistnet. |
 | `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` starts hdb, loads the project and waits for the first stop. After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the number of stops, the paths of the files with breakpoints, and the output that it gave so far. |
-| `Mistnet.Run.Types` | The types of a run: what it takes and what it gives. Also the functions that turn three parts of hdb's answers at a stop into these types (see "hdb's conventions in the core"). |
-| `Mistnet.Snapshot` | One snapshot: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. It calls `stepRun` until the stop limit. |
-| `Mistnet.Session` | The debug session with state: one thread per session, its mailbox, and the idle time. |
+| `Mistnet.Run.Types` | The types of a run: what it takes (`RunRequest`) and what it gives. Also the functions that turn three parts of hdb's answers at a stop into these types (see "hdb's conventions in the core"). |
+| `Mistnet.Snapshot` | One snapshot: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. A `SnapshotRequest` is a `RunRequest` and the stop limit. `runSnapshot` calls `stepRun` until the stop limit. |
+| `Mistnet.Session` | The debug session with state: one thread per session, its mailbox, and the idle time. Its start takes a `RunRequest`: a session has no stop limit. |
 | `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. It imports no `Mistnet.Dap` module. |
-| `Mistnet.Options` | Check the input of both interfaces, and build the request. Also the breakpoint syntax. |
+| `Mistnet.Options` | Check the input of both interfaces, and build the request: `buildRunRequest` for a session start, `buildSnapshotRequest` for a snapshot. Also the breakpoint syntax. |
 | `Mistnet.Cli` | The command line: `mistnet snapshot` and `mistnet mcp`. |
 | `Mistnet.Mcp`, `Mistnet.Mcp.Tool` | The MCP server and its tools: `snapshot` and the five session tools. |
 
@@ -125,9 +125,9 @@ the program runs.
 ## Interfaces
 
 Both interfaces turn their input into `Mistnet.Options`, and
-`buildRequest` checks it. So they accept the same input and give the same
-error messages. A breakpoint is text in both: `FILE:LINE [skip N] [if
-CONDITION]`.
+`buildRunRequest` checks it. `buildSnapshotRequest` also checks the stop
+limit. So they accept the same input and give the same error messages. A
+breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
 
 - **CLI:** `mistnet snapshot` prints the text on stdout. Exit codes: 0
   when the snapshot ran (also after a stop timeout), 1 when mistnet could
