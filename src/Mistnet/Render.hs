@@ -10,23 +10,22 @@
 module Mistnet.Render
   ( renderSnapshot
   , renderSessionReply
-  , renderBreakpointSpec
   ) where
 
 import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Mistnet.Run (outsideProject)
+import Mistnet.Breakpoints (renderBreakpointSpec)
 import Mistnet.Run.Types
 import Mistnet.Session
 import Mistnet.Snapshot
-import System.FilePath (addTrailingPathSeparator, isAbsolute)
+import System.FilePath (addTrailingPathSeparator)
 
 renderSnapshot :: SnapshotResult -> Text
 renderSnapshot result =
   relative (resultProjectRoot result) (T.unlines (breakpointLines ++ stopLines ++ outputLines ++ endLines ++ noteLines))
   where
-    breakpointLines = breakpointSection (resultProjectRoot result) (resultBreakpoints result)
+    breakpointLines = breakpointSection (resultBreakpoints result)
     stopLines = concat (zipWith renderStop [1 :: Int ..] (resultStops result))
     outputLines =
       programOutputSection (null (resultStops result) && snapshotFailed (resultEnd result)) (resultOutput result)
@@ -38,9 +37,9 @@ relative :: FilePath -> Text -> Text
 relative root = T.replace (T.pack (addTrailingPathSeparator root)) ""
 
 -- | The state of each breakpoint. Without breakpoints, there is no section.
-breakpointSection :: FilePath -> [BreakpointStatus] -> [Text]
-breakpointSection _ [] = []
-breakpointSection root statuses = "Breakpoints:" : statusLines root statuses ++ [""]
+breakpointSection :: [BreakpointStatus] -> [Text]
+breakpointSection [] = []
+breakpointSection statuses = "Breakpoints:" : map breakpointStatusLine statuses ++ [""]
 
 -- | The program output of a snapshot, or of the start of a session. The
 -- 'Bool' says that the session failed before its first stop: in most cases
@@ -74,12 +73,12 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
   where
     -- The note about _ comes only in the first answer, not after each stop.
     answerLines (Started statuses outcome output) =
-      breakpointSection root statuses ++ outcomeLines outcome (startOutput outcome output) ++ note outcome
+      breakpointSection statuses ++ outcomeLines outcome (startOutput outcome output) ++ note outcome
     answerLines (StartFailed exit) = [failedLine (startFailure exit), "The session is over."]
     answerLines (Moved outcome output) = outcomeLines outcome (newOutputSection output)
     answerLines (Evaluated values) = "Expressions:" : concatMap (indentBlock "  " . valueText) values
     answerLines (BreakpointsSet []) = ["Breakpoints: none"]
-    answerLines (BreakpointsSet statuses) = "Breakpoints:" : statusLines root statuses
+    answerLines (BreakpointsSet statuses) = "Breakpoints:" : map breakpointStatusLine statuses
     answerLines ProgramRuns =
       ["The program runs, so there is no stop. Step to wait for a stop, or end the session."]
     answerLines (EndedOnRequest output) =
@@ -118,41 +117,24 @@ duration seconds
   | seconds >= 60 && seconds `mod` 60 == 0 = plural (seconds `div` 60) "minute"
   | otherwise = plural seconds "second"
 
--- | A breakpoint in the syntax of the CLI: @FILE:LINE [skip N] [if CONDITION]@.
-renderBreakpointSpec :: BreakpointSpec -> Text
-renderBreakpointSpec spec =
-  T.pack (breakpointFile spec)
-    <> ":"
-    <> tshow (breakpointLine spec)
-    <> maybe "" ((" skip " <>) . tshow) (breakpointSkip spec)
-    <> maybe "" (" if " <>) (breakpointCondition spec)
-
-statusLines :: FilePath -> [BreakpointStatus] -> [Text]
-statusLines root statuses = map (breakpointStatusLine root statuses) statuses
-
--- | The line of one breakpoint. The list has all breakpoints of the answer.
-breakpointStatusLine :: FilePath -> [BreakpointStatus] -> BreakpointStatus -> Text
-breakpointStatusLine root statuses status = "  " <> renderBreakpointSpec (statusSpec status) <> "  " <> describe
+-- | The line of one breakpoint.
+breakpointStatusLine :: BreakpointStatus -> Text
+breakpointStatusLine status = "  " <> renderBreakpointSpec (statusSpec status) <> "  " <> describe
   where
     describe = case statusAnswer status of
       Verified (Just line)
         | line /= breakpointLine (statusSpec status) -> "verified, hdb moved it to line " <> tshow line
       Verified _ -> "verified"
-      NotVerified message -> "not verified: " <> fromMaybe ("hdb cannot stop at this line" <> otherPath) message
+      NotVerified message -> "not verified: " <> message
+      CannotStop hint -> "not verified: hdb cannot stop at this line" <> maybe "" hintText hint
       NoAnswer -> "not verified: hdb sent no answer for this breakpoint"
-    file = breakpointFile (statusSpec status)
-    fileIsKnown = any (\other -> statusVerified other && breakpointFile (statusSpec other) == file) statuses
-    -- hdb gives the same answer for a line without code and for a file that
-    -- it knows by another path (hdb issue #422). This happens only for a
-    -- file outside the project folder. If hdb verified another breakpoint in
-    -- the same file, it knows the file, so the line has no code.
-    otherPath
-      | outsideProject root file && not fileIsKnown =
-          ", or hdb knows this file by another path. The file is outside the project folder: " <> otherForm
-      | otherwise = ""
-    otherForm
-      | isAbsolute file = "write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
-      | otherwise = "try its absolute path"
+
+-- | The hint for a file outside the project folder.
+hintText :: PathHint -> Text
+hintText hint =
+  ", or hdb knows this file by another path. The file is outside the project folder: " <> case hint of
+    TryAbsolutePath -> "try its absolute path"
+    TryCabalProjectPath -> "write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
 
 renderStop :: Int -> Stop -> [Text]
 renderStop n stop =

@@ -8,12 +8,12 @@
 --
 -- * Let the program go on, evaluate and change the breakpoints only at a
 --   stop.
--- * Keep the paths of the files where hdb has breakpoints, to remove them
---   later.
+-- * Keep the files where hdb has breakpoints, to remove them later.
 -- * Send no @disconnect@ while the program runs, or when it did not start.
 --   'finishRun' says why.
 --
--- The types of a run are in "Mistnet.Run.Types".
+-- The types of a run are in "Mistnet.Run.Types". The breakpoints are in
+-- "Mistnet.Breakpoints".
 module Mistnet.Run
   ( -- * A run
     Run
@@ -26,26 +26,19 @@ module Mistnet.Run
   , setRunBreakpoints
   , newOutput
   , finishRun
-
-    -- * Breakpoint paths
-  , outsideProject
-  , breakpointPaths
-  , pathThroughProject
   ) where
 
 import Control.Exception (bracket, finally)
-import Control.Monad (forM, forM_, void)
-import Control.Monad.IO.Class (liftIO)
+import Control.Monad (forM, void)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.Aeson (Value (Null), object, (.=))
 import Data.Either (fromRight, lefts)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
-import Data.List (nub, sortOn)
-import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (listToMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
+import Mistnet.Breakpoints (BreakpointFiles, noBreakpointFiles, replaceBreakpoints)
 import Mistnet.Dap.Client
 import Mistnet.Dap.Message hiding (EvaluateResult (..), StackFrame (..), Variable (..))
 import Mistnet.Dap.Message qualified as Dap
@@ -54,7 +47,7 @@ import Mistnet.Run.Types
 import Mistnet.Signals (stopOnSignal)
 import Network.Socket (PortNumber)
 import System.Directory (canonicalizePath)
-import System.FilePath (isAbsolute, joinPath, normalise, splitDirectories, takeFileName, (</>))
+import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 
 -- | A run of the program under hdb. 'withRun' gives one. Use it from one
@@ -71,8 +64,8 @@ data RunState = RunState
   -- ^ The number of stops so far.
   , stateShown :: Int
   -- ^ The length of the program output that 'newOutput' gave so far.
-  , statePaths :: [FilePath]
-  -- ^ The paths of the files where hdb has breakpoints.
+  , stateFiles :: BreakpointFiles
+  -- ^ The files where hdb has breakpoints.
   }
 
 -- | Where the program is. Each phase holds the client, when there is one.
@@ -123,7 +116,7 @@ withRun connect given action = do
   root <- canonicalizePath (requestProjectRoot given)
   let req = given {requestProjectRoot = root}
       notStarted client end = do
-        run <- newRun req (NotStarted client end) []
+        run <- newRun req (NotStarted client end) noBreakpointFiles
         action run [] (OutcomeEnd end)
   connect req $ \case
     Left failure -> notStarted Nothing (EndFailed failure)
@@ -135,13 +128,13 @@ withRun connect given action = do
           configured <- setUp client req
           case configured of
             Left end -> withHdbOutput client end >>= notStarted (Just client)
-            Right (statuses, paths) -> do
-              run <- newRun req (Running client) paths
+            Right (statuses, files) -> do
+              run <- newRun req (Running client) files
               outcome <- waitForStop client (requestStopTimeout req) >>= settle run client
               action run statuses outcome
 
-newRun :: RunRequest -> Phase -> [FilePath] -> IO Run
-newRun req phase paths = Run req <$> newIORef (RunState phase 0 0 paths)
+newRun :: RunRequest -> Phase -> BreakpointFiles -> IO Run
+newRun req phase files = Run req <$> newIORef (RunState phase 0 0 files)
 
 -- | Let the program go on from the stop, and wait for the next stop or the
 -- end. While the program runs (after a stop timeout), only wait again: hdb
@@ -171,11 +164,11 @@ setRunBreakpoints :: Run -> [BreakpointSpec] -> IO (Maybe (Either End [Breakpoin
 setRunBreakpoints run specs =
   phaseOf run >>= \case
     AtStop client _ -> do
-      old <- statePaths <$> readIORef (runState run)
-      replaced <- replaceBreakpoints client (runRequest run) old specs
+      old <- stateFiles <$> readIORef (runState run)
+      replaced <- replaceBreakpoints (EndFailed . ClientFailure) client (runRoot run) old specs
       case replaced of
-        Right (statuses, paths) -> do
-          modifyIORef' (runState run) (\s -> s {statePaths = paths})
+        Right (statuses, files) -> do
+          modifyIORef' (runState run) (\s -> s {stateFiles = files})
           pure (Just (Right statuses))
         Left end -> do
           setPhase run (Over client end)
@@ -267,9 +260,8 @@ isProgramOutput line = outputLineCategory line `elem` [Just "stdout", Just "stde
 
 -- | Start the debug session, and set the breakpoints. The first request
 -- after @launch@ waits until hdb has loaded the project. The result has the
--- state of each breakpoint, and the paths of the files where hdb has
--- breakpoints now.
-setUp :: Client -> RunRequest -> IO (Either End ([BreakpointStatus], [FilePath]))
+-- state of each breakpoint, and the files where hdb has breakpoints now.
+setUp :: Client -> RunRequest -> IO (Either End ([BreakpointStatus], BreakpointFiles))
 setUp client req = runExceptT $ do
   _ <- dap setUpEnd (request client replyTimeout "initialize" initializeArguments)
   _ <- dap setUpEnd (request client loadTime "launch" (launchArguments req))
@@ -278,7 +270,8 @@ setUp client req = runExceptT $ do
     dap loadEnd
       $ request client loadTime "setExceptionBreakpoints"
       $ object ["filters" .= exceptionFilters (requestExceptionStops req)]
-  set <- setBreakpoints setUpEnd client req
+  set <-
+    ExceptT (replaceBreakpoints setUpEnd client (requestProjectRoot req) noBreakpointFiles (requestBreakpoints req))
   _ <- dap setUpEnd (request client replyTimeout "configurationDone" Null)
   pure set
   where
@@ -302,50 +295,6 @@ setUpEnd err = EndFailed (ClientFailure err)
 
 dap :: (ClientError -> End) -> IO (Either ClientError a) -> ExceptT End IO a
 dap toEnd action = ExceptT (either (Left . toEnd) Right <$> action)
-
--- | Set the breakpoints of the request. The result has the state of each
--- breakpoint, and the paths of the files where hdb has breakpoints now.
---
--- A @setBreakpoints@ request replaces all breakpoints of its source. So
--- the breakpoints go in one request for each file, grouped by the real path
--- of the file. The text of the path can differ: @app/Main.hs@ and its
--- absolute path name the same file.
-setBreakpoints ::
-  (ClientError -> End) -> Client -> RunRequest -> ExceptT End IO ([BreakpointStatus], [FilePath])
-setBreakpoints toEnd client req = do
-  let root = requestProjectRoot req
-      indexed = zip [0 :: Int ..] (requestBreakpoints req)
-  keyed <- liftIO $ forM indexed $ \(i, spec) -> do
-    real <- canonicalizePath (root </> breakpointFile spec)
-    pure (real, [(i, spec)])
-  let byFile = Map.elems (Map.fromListWith (flip (++)) keyed)
-  answers <- forM byFile $ \entries -> do
-    let send path = do
-          body <-
-            dap toEnd
-              $ request client replyTimeout "setBreakpoints"
-              $ setBreakpointsArguments path (map snd entries)
-          either
-            (throwE . EndFailed . UnreadableReply "setBreakpoints" . T.pack)
-            pure
-            (fieldOf "breakpoints" body)
-    paths <- liftIO (nub . concat <$> mapM (breakpointPaths root . breakpointFile . snd) entries)
-    (replies, used) <- firstVerified send Nothing paths
-    pure (zipWith status entries (map Just replies ++ repeat Nothing), used)
-  pure (map snd (sortOn fst (concatMap fst answers)), mapMaybe snd answers)
-  where
-    -- hdb compares paths as text (hdb issue #422). So try each form of the
-    -- path until hdb verifies a breakpoint. Without one, keep the first
-    -- answer.
-    firstVerified _ kept [] = pure (fromMaybe [] kept, Nothing)
-    firstVerified send kept (path : rest) = do
-      replies <- send path
-      if any breakpointResultVerified replies
-        then pure (replies, Just path)
-        else firstVerified send (Just (fromMaybe replies kept)) rest
-    status (i, spec) (Just (BreakpointResult verified line message)) =
-      (i, BreakpointStatus spec (if verified then Verified line else NotVerified message))
-    status (i, spec) Nothing = (i, BreakpointStatus spec NoAnswer)
 
 -- | What happened while mistnet waited for a stop.
 data Wait
@@ -380,18 +329,6 @@ evaluateAtStop client thread expressions = do
   case frames of
     Left problem -> pure [(expression, CouldNotEvaluate problem) | expression <- expressions]
     Right list -> evaluateAll client (Dap.frameId <$> listToMaybe list) expressions
-
--- | Replace the breakpoints at a stop. Remove the breakpoints of the old
--- paths, and set the new ones. hdb does not answer while the program runs,
--- so call this only at a stop.
-replaceBreakpoints ::
-  Client -> RunRequest -> [FilePath] -> [BreakpointSpec] -> IO (Either End ([BreakpointStatus], [FilePath]))
-replaceBreakpoints client req oldPaths specs = runExceptT $ do
-  forM_ oldPaths $ \path ->
-    dap toEnd (request client replyTimeout "setBreakpoints" (setBreakpointsArguments path []))
-  setBreakpoints toEnd client req {requestBreakpoints = specs}
-  where
-    toEnd = EndFailed . ClientFailure
 
 -- | Wait for a stop or for the end of the program. Other events do not
 -- count, and they do not extend the timeout.
@@ -480,11 +417,6 @@ query client command arguments decode = do
     Left err -> Left (ClientFailure err)
     Right body -> either (Left . UnreadableReply command . T.pack) Right (decode body)
 
--- | The wait for the reply to a request that has no timeout of its own.
--- The project load and @disconnect@ have their own timeouts.
-replyTimeout :: Seconds
-replyTimeout = 30
-
 initializeArguments :: Value
 initializeArguments =
   object
@@ -513,54 +445,3 @@ exceptionFilters :: ExceptionStops -> [Text]
 exceptionFilters NoExceptionStops = []
 exceptionFilters UncaughtExceptions = ["break-on-error"]
 exceptionFilters AllExceptions = ["break-on-exception"]
-
-setBreakpointsArguments :: FilePath -> [BreakpointSpec] -> Value
-setBreakpointsArguments path specs =
-  object
-    [ "source" .= object ["name" .= takeFileName path, "path" .= path]
-    , "breakpoints" .= map breakpoint specs
-    , "sourceModified" .= False
-    ]
-  where
-    breakpoint spec =
-      object $
-        ["line" .= breakpointLine spec]
-          ++ ["condition" .= condition | Just condition <- [breakpointCondition spec]]
-          ++ ["hitCondition" .= tshow skip | Just skip <- [breakpointSkip spec]]
-
--- | Is the file of a breakpoint outside the project folder? The check
--- compares whole folder names, so @/w/project2@ is outside @/w/proj@.
-outsideProject :: FilePath -> FilePath -> Bool
-outsideProject root file
-  | isAbsolute file = isJust (pathThroughProject root file)
-  | otherwise = take 1 (splitDirectories (normalise file)) == [".."]
-
--- | The paths that mistnet tries for the file of a breakpoint, in this
--- order: the path as the user wrote it, the real path (without symbolic
--- links and @..@), and the path through the project folder
--- ('pathThroughProject'). A relative path has one form only.
-breakpointPaths :: FilePath -> FilePath -> IO [FilePath]
-breakpointPaths root file
-  | isAbsolute file = do
-      real <- canonicalizePath file
-      pure (nub ([file, real] ++ maybeToList (pathThroughProject root real)))
-  | otherwise = pure [root </> file]
-
--- | For an absolute path outside the project folder: the same file as a
--- path through the project folder, for example @PROJECT/../lib/src/Lib.hs@.
--- hdb knows a module by this form when @cabal.project@ names its package as
--- @../lib@.
-pathThroughProject :: FilePath -> FilePath -> Maybe FilePath
-pathThroughProject root file
-  | isAbsolute file && not (null rootRest) =
-      Just (root </> joinPath (replicate (length rootRest) ".." ++ fileRest))
-  | otherwise = Nothing
-  where
-    rootParts = splitDirectories (normalise root)
-    fileParts = splitDirectories (normalise file)
-    common = length (takeWhile id (zipWith (==) rootParts fileParts))
-    rootRest = drop common rootParts
-    fileRest = drop common fileParts
-
-tshow :: Show a => a -> Text
-tshow = T.pack . show

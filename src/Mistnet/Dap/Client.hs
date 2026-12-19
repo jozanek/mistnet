@@ -13,6 +13,7 @@ module Mistnet.Dap.Client
   , ConnectError (..)
   , OutputLine (..)
   , Seconds
+  , replyTimeout
   , connectClient
   , closeClient
   , request
@@ -55,6 +56,11 @@ import System.IO (Handle, IOMode (WriteMode), hClose, hFlush, openFile)
 import System.Timeout (timeout)
 
 type Seconds = Int
+
+-- | The wait for the reply to a request that has no timeout of its own.
+-- The project load and @disconnect@ have their own timeouts.
+replyTimeout :: Seconds
+replyTimeout = 30
 
 -- | One piece of text from an @output@ event.
 data OutputLine = OutputLine

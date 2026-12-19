@@ -8,14 +8,13 @@ module Mistnet.Options
   , defaultOptions
   , buildRunRequest
   , buildSnapshotRequest
-  , parseBreakpointSpec
   ) where
 
 import Control.Monad (filterM)
-import Data.Char (isDigit, isSpace)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Mistnet.Breakpoints (parseBreakpointSpec)
 import Mistnet.Run.Types
 import Mistnet.Snapshot (SnapshotRequest (..), defaultSnapshot)
 import System.Directory (doesDirectoryExist, doesFileExist, makeAbsolute)
@@ -112,47 +111,3 @@ atLeastOne _ fallback Nothing = Right fallback
 atLeastOne name _ (Just n)
   | n >= 1 = Right n
   | otherwise = Left (name <> " must be 1 or more")
-
--- | Read a breakpoint in the form @FILE:LINE [skip N] [if CONDITION]@, for
--- example @src/Main.hs:12 skip 2 if n > 3@. FILE is relative to the project
--- folder, or an absolute path. "skip N" skips the first N hits. CONDITION
--- is a Haskell expression.
-parseBreakpointSpec :: Text -> Either Text BreakpointSpec
-parseBreakpointSpec text = do
-  let (location, rest) = T.break isSpace (T.strip text)
-  (file, line) <- parseLocation location
-  (skip, afterSkip) <- parseSkip (T.strip rest)
-  condition <- parseCondition afterSkip
-  pure (BreakpointSpec (T.unpack file) line condition skip)
-  where
-    bad why =
-      Left $
-        "cannot read the breakpoint \""
-          <> text
-          <> "\": "
-          <> why
-          <> ". Use FILE:LINE [skip N] [if CONDITION], for example src/Main.hs:12 skip 2 if n > 3"
-    parseLocation location =
-      case T.breakOnEnd ":" location of
-        (prefix, digits)
-          | T.length prefix > 1
-          , not (T.null digits)
-          , T.all isDigit digits
-          , n <- read (T.unpack digits)
-          , n >= 1 ->
-              Right (T.dropEnd 1 prefix, n)
-        _ -> bad "it does not start with FILE:LINE"
-    parseSkip rest =
-      case T.stripPrefix "skip " rest of
-        Nothing -> Right (Nothing, rest)
-        Just afterWord ->
-          let (digits, more) = T.span isDigit (T.stripStart afterWord)
-           in if T.null digits
-                then bad "skip needs a number"
-                else Right (Just (read (T.unpack digits)), T.strip more)
-    parseCondition rest
-      | T.null rest = Right Nothing
-      | Just condition <- T.stripPrefix "if " rest
-      , not (T.null (T.strip condition)) =
-          Right (Just (T.strip condition))
-      | otherwise = bad ("\"" <> rest <> "\" is not skip N or if CONDITION")

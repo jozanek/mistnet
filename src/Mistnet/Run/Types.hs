@@ -18,6 +18,7 @@ module Mistnet.Run.Types
     -- * What a run gives
   , BreakpointStatus (..)
   , BreakpointAnswer (..)
+  , PathHint (..)
   , statusVerified
   , Outcome (..)
   , Stop (..)
@@ -123,11 +124,26 @@ data BreakpointAnswer
   = -- | hdb verified the breakpoint. The line is where hdb put it, if hdb
     -- sent one.
     Verified (Maybe Int)
-  | -- | hdb did not verify the breakpoint. The text is hdb's message, if
-    -- hdb sent one.
-    NotVerified (Maybe Text)
+  | -- | hdb did not verify the breakpoint, and said why. The text is hdb's
+    -- message.
+    NotVerified Text
+  | -- | hdb did not verify the breakpoint, and gave no message: it cannot
+    -- stop at this line. The hint is there when the reason may be that hdb
+    -- knows the file by another path.
+    CannotStop (Maybe PathHint)
   | -- | hdb sent no answer for this breakpoint.
     NoAnswer
+  deriving (Eq, Show)
+
+-- | What to try for a file outside the project folder, when hdb may know
+-- the file by another path. hdb compares the paths as text (hdb issue
+-- #422), and it knows a module by the path that the project gives it.
+data PathHint
+  = -- | The user wrote a relative path: try its absolute path.
+    TryAbsolutePath
+  | -- | The user wrote an absolute path: try the path as @cabal.project@
+    -- writes the package, for example @../lib/src/Lib.hs@.
+    TryCabalProjectPath
   deriving (Eq, Show)
 
 statusVerified :: BreakpointStatus -> Bool
