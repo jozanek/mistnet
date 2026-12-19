@@ -172,6 +172,7 @@ scriptedTests =
     , testCase "a session removes the old breakpoints before it sets the new ones" $
         withProject $ \root -> do
           let main = root </> "app" </> "Main.hs"
+              lib = takeDirectory root </> "lib" </> "Lib.hs"
               script =
                 startUp [on "setBreakpoints" [breakpointReply True]] [stopped]
                   ++ stopSteps root
@@ -185,17 +186,18 @@ scriptedTests =
               started <- startSession sessions ((scriptedRequest root) {requestBreakpoints = [breakpointAt "app/Main.hs" 5]})
               started
                 @?= Reply root (Started [BreakpointStatus (breakpointAt "app/Main.hs" 5) (Verified (Just 5))] (OutcomeStop 1 (firstStop root)) "")
-              set <- setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 9]
-              set @?= Reply root (BreakpointsSet [BreakpointStatus (breakpointAt "app/Main.hs" 9) (Verified (Just 9))])
+              set <- setSessionBreakpoints sessions [breakpointAt lib 9]
+              set @?= Reply root (BreakpointsSet [BreakpointStatus (breakpointAt lib 9) (Verified (Just 9))])
               _ <- endSession sessions
               pure ()
             peerReport peer >>= (@?= [])
             requests <- peerRequests peer
-            -- The first request sets one breakpoint, the second removes it
-            -- from the same file, and the third sets the new one.
+            -- The first request sets one breakpoint, the second removes it,
+            -- and the third sets the new one in another file. In the same
+            -- file, the new request alone would replace the old breakpoint.
             breakpointCounts requests @?= [Just 1, Just 0, Just 1]
             [argument "source" arguments >>= argument "path" | ("setBreakpoints", arguments) <- requests]
-              @?= replicate 3 (Just main)
+              @?= [Just main, Just main, Just lib]
     , testCase "a session steps to the end of the program" $
         withProject $ \root -> do
           let script = atFirstStop root ++ [on "continue" [Respond Null, Emit "terminated" Null], disconnected]
