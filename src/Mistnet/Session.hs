@@ -1,5 +1,4 @@
 {-# LANGUAGE LambdaCase #-}
-{-# LANGUAGE OverloadedStrings #-}
 
 -- | A debug session with state. A session loads the project once. Then the
 -- agent lets the program go on, evaluates expressions and changes the
@@ -79,6 +78,10 @@ data Reply
 -- | The program output in an answer is the output since the last answer.
 data Answer
   = Started [BreakpointStatus] Outcome Text
+  | -- | The session thread ended before its first answer. The exit says
+    -- why. It is never 'ExitIdle': the idle time starts after the first
+    -- answer.
+    StartFailed Exit
   | Moved Outcome Text
   | Evaluated [(Text, Evaluation)]
   | BreakpointsSet [BreakpointStatus]
@@ -119,11 +122,7 @@ startSession sessions req = do
   -- The MCP client can cancel the call during the wait. Then stop the
   -- session: no later call would use it.
   answer <- atomically (orExit session (takeTMVar first)) `onException` stopSession session
-  pure (either failedStart id answer)
-  where
-    failedStart exit = Reply (requestProjectRoot req) (Started [] (OutcomeEnd (EndFailed (why exit))) "")
-    why (ExitFailed problem) = "the session failed before its first stop: " <> problem
-    why _ = "the session stopped before its first stop"
+  pure (either (Reply (requestProjectRoot req) . StartFailed) id answer)
 
 -- | The exit of a session thread that ended with an exception. An exception
 -- from another thread ends the session on purpose: 'stopSession', or a
@@ -215,5 +214,5 @@ runSession idle req mailbox first = do
           Breakpoints specs ->
             setRunBreakpoints run specs >>= \case
               Just (Right statuses) -> send run replyVar (BreakpointsSet statuses) >> loop run
-              Just (Left failure) -> endWith run replyVar (Moved (OutcomeEnd failure))
+              Just (Left end) -> endWith run replyVar (Moved (OutcomeEnd end))
               Nothing -> send run replyVar ProgramRuns >> loop run

@@ -1,7 +1,9 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The text that mistnet prints for a snapshot and for the answers of a
--- session. The CLI and the MCP server both print this text.
+-- session. The CLI and the MCP server both print this text. The core gives
+-- its failures as values, and this module writes their sentences.
 --
 -- Paths inside the project folder are relative to it, everywhere, also in
 -- the program output.
@@ -73,6 +75,7 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
     -- The note about _ comes only in the first answer, not after each stop.
     answerLines (Started statuses outcome output) =
       breakpointSection root statuses ++ outcomeLines outcome (startOutput outcome output) ++ note outcome
+    answerLines (StartFailed exit) = [failedLine (startFailure exit), "The session is over."]
     answerLines (Moved outcome output) = outcomeLines outcome (newOutputSection output)
     answerLines (Evaluated values) = "Expressions:" : concatMap (indentBlock "  " . valueText) values
     answerLines (BreakpointsSet []) = ["Breakpoints: none"]
@@ -104,6 +107,9 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
     newOutputSection output
       | T.null output = []
       | otherwise = outputSection "New program output" output
+
+    startFailure (ExitFailed problem) = "the session failed before its first stop: " <> problem
+    startFailure _ = "the session stopped before its first stop"
 
 -- | A time in minutes when it is a whole number of minutes, else in seconds.
 duration :: Seconds -> Text
@@ -156,7 +162,7 @@ renderStop n stop =
     ++ section "Stack" (map frameText (stopFrames stop))
     ++ section "Locals" (map localText (stopLocals stop))
     ++ (if null (stopValues stop) then [] else section "Expressions" (map valueText (stopValues stop)))
-    ++ map ("  Problem: " <>) (stopProblems stop)
+    ++ map (("  Problem: " <>) . failureText) (stopProblems stop)
     ++ [""]
 
 exceptionLines :: Maybe ExceptionInfo -> [Text]
@@ -200,7 +206,7 @@ localText local =
 valueText :: (Text, Evaluation) -> [Text]
 valueText (expression, evaluation) =
   textLines $ case evaluation of
-    CouldNotEvaluate problem -> expression <> ": mistnet could not evaluate it: " <> problem
+    CouldNotEvaluate failure -> expression <> ": mistnet could not evaluate it: " <> failureText failure
     Threw exception -> expression <> ": the evaluation threw an exception: " <> exception
     Typed value valueType -> expression <> " :: " <> valueType <> " = " <> value
     Untyped value -> expression <> ": " <> value
@@ -214,7 +220,34 @@ renderEnd stops end = case end of
   EndTimeout seconds ->
     ["End: the program did not stop or finish within " <> tshow seconds <> " s. mistnet ended the session."]
   EndLoadFailed output -> "End: hdb could not load the project. Its output:" : map (indent "  ") (textLines output)
-  EndFailed problem -> ["End: mistnet failed: " <> problem]
+  EndFailed failure -> [failedLine (failureText failure)]
+
+failedLine :: Text -> Text
+failedLine problem = "End: mistnet failed: " <> problem
+
+failureText :: Failure -> Text
+failureText = \case
+  NoHdb (Just path) -> "cannot find hdb at " <> T.pack path
+  NoHdb Nothing -> "cannot find hdb on PATH. Install hdb 0.15.0.0, or give the path to hdb."
+  NoConnection HdbExited -> "hdb exited before it accepted a connection"
+  NoConnection (NotAccepted seconds) -> "hdb did not accept a connection within " <> tshow seconds <> " s"
+  LoadTimeout seconds -> "hdb did not finish loading the project within " <> tshow seconds <> " s"
+  ClientFailure err -> clientErrorText err
+  UnreadableReply command problem -> "cannot read the reply to " <> command <> ": " <> problem
+  UnreadableStoppedEvent problem -> "cannot read the stopped event: " <> problem
+  NoThread -> "hdb did not say which thread stopped, so mistnet cannot go on"
+
+clientErrorText :: ClientError -> Text
+clientErrorText = \case
+  NoReply command seconds -> "hdb did not answer the " <> command <> " request within " <> tshow seconds <> " s"
+  NoEvent seconds -> "hdb sent no event within " <> tshow seconds <> " s"
+  Closed (SendFailed problem) -> "sending to hdb failed: " <> problem
+  Closed (ReadFailed problem) -> "reading from hdb failed: " <> problem
+  Closed (BadHeader problem) -> "bad DAP header from hdb: " <> problem
+  Closed (BadMessage problem) -> "bad DAP message from hdb: " <> problem
+  Closed ClosedByHdb -> "hdb closed the connection"
+  Ended -> "the debug session ended"
+  Failed command message -> "hdb could not do " <> command <> ": " <> fromMaybe "no message" message
 
 plural :: Int -> Text -> Text
 plural 1 word = "1 " <> word

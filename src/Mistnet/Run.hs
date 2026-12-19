@@ -106,17 +106,17 @@ withRun given action = stopOnSignal $ do
         action run [] (OutcomeEnd end)
   found <- findHdb (requestHdb req)
   case found of
-    Left problem -> notStarted Nothing (EndFailed problem)
-    Right hdb ->
+    Nothing -> notStarted Nothing (EndFailed (NoHdb (requestHdb req)))
+    Just hdb ->
       withSystemTempDirectory "mistnet" $ \tmp ->
         bracket (startHdb hdb root (tmp </> "hdb.log")) stopHdb $ \p -> do
           connected <- connectClient (requestTraceFile req) (hdbPort p) 30 (hdbRunning p)
           case connected of
-            Left problem -> notStarted Nothing (EndFailed problem)
+            Left problem -> notStarted Nothing (EndFailed (NoConnection problem))
             Right client -> flip finally (closeClient client) $ do
               configured <- setUp client req
               case configured of
-                Left failure -> withHdbOutput client failure >>= notStarted (Just client)
+                Left end -> withHdbOutput client end >>= notStarted (Just client)
                 Right (statuses, paths) -> do
                   run <- newRun req (Running client) paths
                   outcome <- waitForStop client (requestStopTimeout req) >>= settle run client
@@ -159,9 +159,9 @@ setRunBreakpoints run specs =
         Right (statuses, paths) -> do
           modifyIORef' (runState run) (\s -> s {statePaths = paths})
           pure (Just (Right statuses))
-        Left failure -> do
-          setPhase run (Over client failure)
-          pure (Just (Left failure))
+        Left end -> do
+          setPhase run (Over client end)
+          pure (Just (Left end))
     _ -> pure Nothing
 
 -- | What the program wrote to stdout and stderr since the last call.
@@ -207,8 +207,7 @@ setPhase run phase = modifyIORef' (runState run) (\s -> s {statePhase = phase})
 settle :: Run -> Client -> Wait -> IO Outcome
 settle run client waited = case waited of
   Stopped body -> case stoppedThreadId body of
-    -- mistnet needs the thread to look at the stop and to go on.
-    Nothing -> end (EndFailed "hdb did not say which thread stopped, so mistnet cannot go on")
+    Nothing -> end (EndFailed NoThread)
     Just thread -> do
       stop <- inspectStop client (runRequest run) thread body
       stops <- (+ 1) . stateStops <$> readIORef (runState run)
@@ -218,7 +217,7 @@ settle run client waited = case waited of
   StillRunning seconds -> do
     setPhase run (Running client)
     pure (OutcomeRunning seconds)
-  WaitFailed failure -> end failure
+  WaitFailed e -> end e
   where
     end e = setPhase run (Over client e) >> pure (OutcomeEnd e)
 
@@ -266,8 +265,7 @@ setUp client req = runExceptT $ do
   pure set
   where
     loadTime = requestLoadTimeout req
-    loadEnd (TimedOut _) =
-      EndFailed ("hdb did not finish loading the project within " <> tshow loadTime <> " s")
+    loadEnd (NoReply _ _) = EndFailed (LoadTimeout loadTime)
     loadEnd err = setUpEnd err
     waitForInitialized = do
       event <- dap setUpEnd (nextEvent client loadTime)
@@ -280,9 +278,9 @@ setUp client req = runExceptT $ do
 -- the project.
 setUpEnd :: ClientError -> End
 setUpEnd Ended = EndLoadFailed ""
-setUpEnd (Failed _ message)
+setUpEnd (Failed _ (Just message))
   | Just output <- cradleErrorOutput message = EndLoadFailed output
-setUpEnd err = EndFailed (describeClientError err)
+setUpEnd err = EndFailed (ClientFailure err)
 
 dap :: (ClientError -> End) -> IO (Either ClientError a) -> ExceptT End IO a
 dap toEnd action = ExceptT (either (Left . toEnd) Right <$> action)
@@ -310,7 +308,7 @@ setBreakpoints toEnd client req = do
               $ request client replyTimeout "setBreakpoints"
               $ setBreakpointsArguments path (map snd entries)
           either
-            (throwE . EndFailed . ("cannot read the reply to setBreakpoints: " <>) . T.pack)
+            (throwE . EndFailed . UnreadableReply "setBreakpoints" . T.pack)
             pure
             (fieldOf "breakpoints" body)
     paths <- liftIO (nub . concat <$> mapM (breakpointPaths root . breakpointFile . snd) entries)
@@ -348,7 +346,7 @@ resume client seconds how thread = do
   case sent of
     -- The program ended at once. The terminated event waits in the queue.
     Left Ended -> waitForStop client seconds
-    Left err -> pure (WaitFailed (EndFailed (describeClientError err)))
+    Left err -> pure (WaitFailed (EndFailed (ClientFailure err)))
     Right _ -> waitForStop client seconds
   where
     command = case how of
@@ -373,10 +371,10 @@ replaceBreakpoints ::
   Client -> RunRequest -> [FilePath] -> [BreakpointSpec] -> IO (Either End ([BreakpointStatus], [FilePath]))
 replaceBreakpoints client req oldPaths specs = runExceptT $ do
   forM_ oldPaths $ \path ->
-    dap failure (request client replyTimeout "setBreakpoints" (setBreakpointsArguments path []))
-  setBreakpoints failure client req {requestBreakpoints = specs}
+    dap toEnd (request client replyTimeout "setBreakpoints" (setBreakpointsArguments path []))
+  setBreakpoints toEnd client req {requestBreakpoints = specs}
   where
-    failure = EndFailed . describeClientError
+    toEnd = EndFailed . ClientFailure
 
 -- | Wait for a stop or for the end of the program. Other events do not
 -- count, and they do not extend the timeout.
@@ -390,12 +388,12 @@ waitForStop client seconds = do
           else do
             event <- nextEvent client (max 1 (ceiling (deadline - now)))
             case event of
-              Left (TimedOut _) -> pure (timedOut exitCode)
-              Left err -> pure (WaitFailed (EndFailed (describeClientError err)))
+              Left (NoEvent _) -> pure (timedOut exitCode)
+              Left err -> pure (WaitFailed (EndFailed (ClientFailure err)))
               Right e -> case eventName e of
                 "stopped" -> pure $ case fromBody (eventBody e) of
                   Right body -> Stopped body
-                  Left problem -> WaitFailed (EndFailed ("cannot read the stopped event: " <> T.pack problem))
+                  Left problem -> WaitFailed (EndFailed (UnreadableStoppedEvent (T.pack problem)))
                 "exited" -> loop (either (const exitCode) (Just . exitedCode) (fromBody (eventBody e)))
                 "terminated" -> pure (Finished exitCode)
                 _ -> loop exitCode
@@ -429,11 +427,11 @@ inspectStop client req thread body = do
       }
 
 -- | The stack of the thread, top frame first.
-stackOf :: Client -> Int -> IO (Either Text [Dap.StackFrame])
+stackOf :: Client -> Int -> IO (Either Failure [Dap.StackFrame])
 stackOf client thread = query client "stackTrace" (object ["threadId" .= thread]) (fieldOf "stackFrames")
 
 -- | The variables of the scopes that hdb marks as cheap, one level deep.
-localsOf :: Client -> Int -> IO (Either Text [Dap.Variable])
+localsOf :: Client -> Int -> IO (Either Failure [Dap.Variable])
 localsOf client frame = do
   scopes <- query client "scopes" (object ["frameId" .= frame]) (fieldOf "scopes")
   case scopes of
@@ -458,12 +456,12 @@ evaluateIn client frame expression =
           ++ ["frameId" .= f | Just f <- [frame]]
 
 -- | Send a request, and decode its reply.
-query :: Client -> Text -> Value -> (Value -> Either String a) -> IO (Either Text a)
+query :: Client -> Text -> Value -> (Value -> Either String a) -> IO (Either Failure a)
 query client command arguments decode = do
   reply <- request client replyTimeout command arguments
   pure $ case reply of
-    Left err -> Left (describeClientError err)
-    Right body -> either (Left . (("cannot read the reply to " <> command <> ": ") <>) . T.pack) Right (decode body)
+    Left err -> Left (ClientFailure err)
+    Right body -> either (Left . UnreadableReply command . T.pack) Right (decode body)
 
 -- | The wait for the reply to a request that has no timeout of its own.
 -- The project load and @disconnect@ have their own timeouts.
