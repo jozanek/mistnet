@@ -326,9 +326,8 @@ setBreakpoints toEnd client req = do
         then pure (replies, Just path)
         else firstVerified send (Just (fromMaybe replies kept)) rest
     status (i, spec) (Just (BreakpointResult verified line message)) =
-      (i, BreakpointStatus spec verified line message)
-    status (i, spec) Nothing =
-      (i, BreakpointStatus spec False Nothing (Just "hdb sent no answer for this breakpoint"))
+      (i, BreakpointStatus spec (if verified then Verified line else NotVerified message))
+    status (i, spec) Nothing = (i, BreakpointStatus spec NoAnswer)
 
 -- | What happened while mistnet waited for a stop.
 data Wait

@@ -17,6 +17,8 @@ module Mistnet.Run.Types
 
     -- * What a run gives
   , BreakpointStatus (..)
+  , BreakpointAnswer (..)
+  , statusVerified
   , Outcome (..)
   , Stop (..)
   , End (..)
@@ -110,14 +112,28 @@ data Outcome
     OutcomeEnd End
   deriving (Eq, Show)
 
+-- | A breakpoint, and hdb's answer for it.
 data BreakpointStatus = BreakpointStatus
   { statusSpec :: BreakpointSpec
-  , statusVerified :: Bool
-  , statusLine :: Maybe Int
-  -- ^ The line where hdb put the breakpoint.
-  , statusMessage :: Maybe Text
+  , statusAnswer :: BreakpointAnswer
   }
   deriving (Eq, Show)
+
+data BreakpointAnswer
+  = -- | hdb verified the breakpoint. The line is where hdb put it, if hdb
+    -- sent one.
+    Verified (Maybe Int)
+  | -- | hdb did not verify the breakpoint. The text is hdb's message, if
+    -- hdb sent one.
+    NotVerified (Maybe Text)
+  | -- | hdb sent no answer for this breakpoint.
+    NoAnswer
+  deriving (Eq, Show)
+
+statusVerified :: BreakpointStatus -> Bool
+statusVerified status = case statusAnswer status of
+  Verified _ -> True
+  _ -> False
 
 data Stop = Stop
   { stopReason :: Text

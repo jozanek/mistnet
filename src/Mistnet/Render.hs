@@ -133,14 +133,12 @@ statusLines root statuses = map (breakpointStatusLine root statuses) statuses
 breakpointStatusLine :: FilePath -> [BreakpointStatus] -> BreakpointStatus -> Text
 breakpointStatusLine root statuses status = "  " <> renderBreakpointSpec (statusSpec status) <> "  " <> describe
   where
-    describe
-      | statusVerified status
-      , Just line <- statusLine status
-      , line /= breakpointLine (statusSpec status) =
-          "verified, hdb moved it to line " <> tshow line
-      | statusVerified status = "verified"
-      | otherwise =
-          "not verified: " <> fromMaybe ("hdb cannot stop at this line" <> otherPath) (statusMessage status)
+    describe = case statusAnswer status of
+      Verified (Just line)
+        | line /= breakpointLine (statusSpec status) -> "verified, hdb moved it to line " <> tshow line
+      Verified _ -> "verified"
+      NotVerified message -> "not verified: " <> fromMaybe ("hdb cannot stop at this line" <> otherPath) message
+      NoAnswer -> "not verified: hdb sent no answer for this breakpoint"
     file = breakpointFile (statusSpec status)
     fileIsKnown = any (\other -> statusVerified other && breakpointFile (statusSpec other) == file) statuses
     -- hdb gives the same answer for a line without code and for a file that
