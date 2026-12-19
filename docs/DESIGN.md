@@ -14,7 +14,8 @@ text output is in `Mistnet.Render`.
 | `Mistnet.Dap.Client` | The TCP connection, a reader thread, requests, events, output and the trace file. |
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
 | `Mistnet.Signals` | Stop hdb when SIGTERM or SIGINT stops mistnet. |
-| `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` starts hdb, loads the project and waits for the first stop. After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the number of stops, the paths of the files with breakpoints, and the output that it gave so far. It turns three parts of hdb's answers at a stop into mistnet's own types (see "hdb's conventions in the core"). |
+| `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` starts hdb, loads the project and waits for the first stop. After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the number of stops, the paths of the files with breakpoints, and the output that it gave so far. |
+| `Mistnet.Run.Types` | The types of a run: what it takes and what it gives. Also the functions that turn three parts of hdb's answers at a stop into these types (see "hdb's conventions in the core"). |
 | `Mistnet.Snapshot` | One snapshot: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. It calls `stepRun` until the stop limit. |
 | `Mistnet.Session` | The debug session with state: one thread per session, its mailbox, and the idle time. |
 | `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. It imports no `Mistnet.Dap` module. |
@@ -163,12 +164,13 @@ CONDITION]`.
   stop, keep the paths of the files with breakpoints, and send no
   `disconnect` while the program runs or when it did not start. So the
   snapshot and the session follow the same rules.
-- **hdb's conventions in the core.** `Mistnet.Run` turns three parts
-  of hdb's answers at a stop into its own types: the result of an
+- **hdb's conventions in the core.** `Mistnet.Run.Types` turns three
+  parts of hdb's answers at a stop into its own types: the result of an
   expression (`Evaluation`), a local variable that the program has not
   evaluated yet (`Local` without a value), and the stack frames without
   the frame ID (`Frame`). So `Mistnet.Render` does not read these
-  conventions. The comments on these types give hdb's rules.
+  conventions. The comments on these types and on the functions that
+  build them give hdb's rules.
 - **No expansion of lazy variables.** A `variables` request on a lazy
   variable forces it. If the value throws, the hdb session ends (hdb issue
   #405). So the locals show `_` for a value that is not evaluated yet, and

@@ -8,6 +8,7 @@ module Mistnet.Snapshot
 
 import Data.Text (Text)
 import Mistnet.Run
+import Mistnet.Run.Types
 
 data SnapshotResult = SnapshotResult
   { resultProjectRoot :: FilePath

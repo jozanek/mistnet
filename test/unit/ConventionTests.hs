@@ -4,7 +4,7 @@
 module ConventionTests (conventionTests) where
 
 import Mistnet.Dap.Message (EvaluateResult (..), Variable (..))
-import Mistnet.Run (Evaluation (..), Local (..), fromEvaluateResult, fromVariable)
+import Mistnet.Run.Types (Evaluation (..), Local (..), fromEvaluateResult, fromVariable)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
 

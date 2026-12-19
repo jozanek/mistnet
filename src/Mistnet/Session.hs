@@ -34,6 +34,7 @@ import Data.Foldable (traverse_)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Mistnet.Run
+import Mistnet.Run.Types
 import System.Timeout (timeout)
 
 -- | The sessions of one MCP server.

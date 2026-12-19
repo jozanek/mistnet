@@ -25,7 +25,7 @@ import MCP.Server.Derive
 import Mistnet.Mcp.Tool
 import Mistnet.Options
 import Mistnet.Render (renderSessionReply, renderSnapshot)
-import Mistnet.Run
+import Mistnet.Run.Types
 import Mistnet.Session
   ( Sessions
   , closeSessions
