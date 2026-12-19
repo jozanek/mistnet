@@ -34,7 +34,7 @@ module Mistnet.Breakpoints
 
 import Control.Monad (forM, forM_)
 import Control.Monad.IO.Class (liftIO)
-import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
 import Data.Aeson (Value, object, (.=))
 import Data.Char (isDigit, isSpace)
 import Data.List (nub, sortOn)
@@ -124,7 +124,7 @@ replaceBreakpoints ::
   IO (Either End ([BreakpointStatus], BreakpointFiles))
 replaceBreakpoints toEnd client root (BreakpointFiles old) specs = runExceptT $ do
   forM_ old $ \path ->
-    dap toEnd (request client replyTimeout "setBreakpoints" (setBreakpointsArguments path []))
+    withExceptT toEnd (ExceptT (request client replyTimeout "setBreakpoints" (setBreakpointsArguments path [])))
   (statuses, files) <- setAll toEnd client root specs
   pure (withPathHints root statuses, BreakpointFiles files)
 
@@ -141,7 +141,8 @@ setAll toEnd client root specs = do
   answers <- forM byFile $ \entries -> do
     let send path = do
           body <-
-            dap toEnd
+            withExceptT toEnd
+              $ ExceptT
               $ request client replyTimeout "setBreakpoints"
               $ setBreakpointsArguments path (map snd entries)
           either
@@ -187,9 +188,6 @@ withPathHints root statuses = map hint statuses
     form file
       | isAbsolute file = TryCabalProjectPath
       | otherwise = TryAbsolutePath
-
-dap :: (ClientError -> End) -> IO (Either ClientError a) -> ExceptT End IO a
-dap toEnd action = ExceptT (either (Left . toEnd) Right <$> action)
 
 setBreakpointsArguments :: FilePath -> [BreakpointSpec] -> Value
 setBreakpointsArguments path specs =
