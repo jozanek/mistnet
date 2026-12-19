@@ -35,7 +35,8 @@ common shared
 library
   import:           shared
   hs-source-dirs:   src
-  exposed-modules:  Mistnet.Cli
+  exposed-modules:  Mistnet.Breakpoints
+                    Mistnet.Cli
                     Mistnet.Dap.Client
                     Mistnet.Dap.Framing
                     Mistnet.Dap.Message
@@ -78,13 +79,13 @@ test-suite unit
   type:             exitcode-stdio-1.0
   hs-source-dirs:   test/unit
   main-is:          Main.hs
-  other-modules:    ConventionTests
+  other-modules:    BreakpointTests
+                    ConventionTests
                     FramingTests
                     HdbErrorTests
                     McpArgumentTests
                     MessageTests
                     OptionsTests
-                    PathTests
                     RenderTests
                     ScriptedPeer
                     ScriptedTests

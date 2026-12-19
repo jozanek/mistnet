@@ -22,6 +22,7 @@ import Data.Text qualified as T
 import Data.Text.Lazy qualified as TL
 import MCP.Server
 import MCP.Server.Derive
+import Mistnet.Breakpoints (parseBreakpointSpec)
 import Mistnet.Mcp.Tool
 import Mistnet.Options
 import Mistnet.Render (renderSessionReply, renderSnapshot)

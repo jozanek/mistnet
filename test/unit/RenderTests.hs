@@ -5,7 +5,7 @@ module RenderTests (renderTests) where
 import Data.ByteString.Lazy qualified as BL
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Mistnet.Render (renderBreakpointSpec, renderSessionReply, renderSnapshot)
+import Mistnet.Render (renderSessionReply, renderSnapshot)
 import Mistnet.Run.Types
 import Mistnet.Session
 import Mistnet.Snapshot
@@ -19,9 +19,6 @@ renderTests =
     "Render"
     [ goldenVsString "a snapshot with two stops" "test/unit/golden/render.txt" $
         pure (BL.fromStrict (TE.encodeUtf8 (renderSnapshot sample)))
-    , testCase "breakpoint syntax" $
-        renderBreakpointSpec (BreakpointSpec "src/X.hs" 10 (Just "n > 2") (Just 3))
-          @?= "src/X.hs:10 skip 3 if n > 2"
     , testCase "end lines" $ do
         endLine (RunEnded (EndFinished (Just 1))) @?= "End: the program finished with exit code 1."
         endLine (RunEnded (EndFinished Nothing)) @?= "End: the program finished."
@@ -58,33 +55,30 @@ renderTests =
     , testCase "a program that ran without output says so" $
         renderSnapshot (SnapshotResult "/work/demo" [] [] "" (RunEnded (EndFinished Nothing)))
           @?= "Program output: none\n\nEnd: the program finished.\n"
-    , testCase "a breakpoint that is not verified, in a file outside the project folder, gets a hint" $ do
-        notVerified "app/Main.hs" @?= "  app/Main.hs:2  not verified: hdb cannot stop at this line"
-        notVerified "../lib/src/Lib.hs"
-          @?= "  ../lib/src/Lib.hs:2  not verified: hdb cannot stop at this line,\
+    , testCase "the text of each answer for a breakpoint" $
+        mapM_
+          ( \(answer, text) ->
+              breakpointLines [BreakpointStatus (breakpointAt "app/Main.hs" 2) answer] @?= ["  app/Main.hs:2  " <> text]
+          )
+          [ (Verified (Just 2), "verified")
+          , (Verified Nothing, "verified")
+          , (Verified (Just 5), "verified, hdb moved it to line 5")
+          , (NotVerified "no code at this line", "not verified: no code at this line")
+          , (CannotStop Nothing, "not verified: hdb cannot stop at this line")
+          ,
+            ( CannotStop (Just TryAbsolutePath)
+            , "not verified: hdb cannot stop at this line,\
               \ or hdb knows this file by another path. The file is outside the project folder:\
               \ try its absolute path"
-        notVerified "/work/lib/src/Lib.hs"
-          @?= "  /work/lib/src/Lib.hs:2  not verified: hdb cannot stop at this line,\
+            )
+          ,
+            ( CannotStop (Just TryCabalProjectPath)
+            , "not verified: hdb cannot stop at this line,\
               \ or hdb knows this file by another path. The file is outside the project folder:\
               \ write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
-    , testCase "a breakpoint that is not verified gets no hint when hdb verified another one in the same file" $ do
-        let lib = "/work/lib/src/Lib.hs"
-            verified file line = BreakpointStatus (breakpointAt file line) (Verified (Just line))
-            unverified file line = BreakpointStatus (breakpointAt file line) (NotVerified Nothing)
-        breakpointLines [verified lib 4, unverified lib 2]
-          @?= [ "  /work/lib/src/Lib.hs:4  verified"
-              , "  /work/lib/src/Lib.hs:2  not verified: hdb cannot stop at this line"
-              ]
-        breakpointLines [verified lib 4, unverified "/work/lib/src/Other.hs" 2]
-          @?= [ "  /work/lib/src/Lib.hs:4  verified"
-              , "  /work/lib/src/Other.hs:2  not verified: hdb cannot stop at this line,\
-                \ or hdb knows this file by another path. The file is outside the project folder:\
-                \ write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
-              ]
-    , testCase "a breakpoint without an answer from hdb says so" $
-        breakpointLines [BreakpointStatus (breakpointAt "app/Main.hs" 9) NoAnswer]
-          @?= ["  app/Main.hs:9  not verified: hdb sent no answer for this breakpoint"]
+            )
+          , (NoAnswer, "not verified: hdb sent no answer for this breakpoint")
+          ]
     , testCase "the answers of a session while the program runs" $ do
         let stillRuns =
               "The program did not stop or finish within 60 s. It still runs, and the session is open.\
@@ -125,18 +119,6 @@ renderTests =
     breakpointLines statuses =
       take (length statuses) . drop 1 . T.lines $
         renderSnapshot (SnapshotResult "/work/demo" statuses [] "" (RunEnded (EndFinished Nothing)))
-    notVerified file =
-      T.lines
-        ( renderSnapshot
-            ( SnapshotResult
-                "/work/demo"
-                [BreakpointStatus (breakpointAt file 2) (NotVerified Nothing)]
-                []
-                ""
-                (RunEnded (EndFinished Nothing))
-            )
-        )
-        !! 1
 
 sample :: SnapshotResult
 sample =
@@ -147,7 +129,7 @@ sample =
         , BreakpointStatus (breakpointAt "app/Main.hs" 3) (Verified (Just 5))
         , BreakpointStatus
             (BreakpointSpec "app/Main.hs" 40 (Just "n > 2") (Just 1))
-            (NotVerified (Just "no code at this line"))
+            (NotVerified "no code at this line")
         ]
     , resultStops =
         [ Stop

@@ -14,12 +14,13 @@ text output is in `Mistnet.Render`.
 | `Mistnet.Dap.Client` | The TCP connection, a reader thread, requests, events, output and the trace file. Its errors are values: `ClientError` and `ConnectError`. |
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
 | `Mistnet.Signals` | Stop hdb when SIGTERM or SIGINT stops mistnet. |
-| `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` connects to the DAP server of a `Connector`, loads the project and waits for the first stop. `hdbConnector` is the real connector (steps 1, 2 and 10 below). After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the number of stops, the paths of the files with breakpoints, and the output that it gave so far. |
+| `Mistnet.Breakpoints` | The breakpoints of a run: the syntax `FILE:LINE [skip N] [if CONDITION]` (`parseBreakpointSpec`, `renderBreakpointSpec`), the paths of a file, the grouping of the breakpoints by real path, the `setBreakpoints` requests (`replaceBreakpoints`), and the files where hdb has breakpoints (`BreakpointFiles`). A breakpoint that hdb does not verify, in a file outside the project folder, gets a `PathHint`, and `Mistnet.Render` writes its sentence. When hdb compares real paths (hdb pull request #424), only this module needs a change, and then `PathHint` can go. |
+| `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` connects to the DAP server of a `Connector`, loads the project and waits for the first stop. `hdbConnector` is the real connector (steps 1, 2 and 10 below). After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the number of stops, the files with breakpoints, and the output that it gave so far. |
 | `Mistnet.Run.Types` | The types of a run: what it takes (`RunRequest`), what it gives, and how it fails (`Failure`). Also the functions that turn three parts of hdb's answers at a stop into these types (see "hdb's conventions in the core"). |
 | `Mistnet.Snapshot` | One snapshot: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. A `SnapshotRequest` is a `RunRequest` and the stop limit. `runSnapshot` calls `stepRun` until the stop limit. A `SnapshotEnd` is the end of the run, the stop limit, or a stop timeout. A run gives an `End` only when the program finished or the run failed. |
 | `Mistnet.Session` | The debug session with state: one thread per session, its mailbox, and the idle time. Its start takes a `RunRequest`: a session has no stop limit. |
 | `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. It writes the text of every failure. It imports no `Mistnet.Dap` module, but it sees the client's errors through `Mistnet.Run.Types`, so a new client error also needs a change here. |
-| `Mistnet.Options` | Check the input of both interfaces, and build the request: `buildRunRequest` for a session start, `buildSnapshotRequest` for a snapshot. Also the breakpoint syntax. |
+| `Mistnet.Options` | Check the input of both interfaces, and build the request: `buildRunRequest` for a session start, `buildSnapshotRequest` for a snapshot. It reads the breakpoints with `parseBreakpointSpec`. |
 | `Mistnet.Cli` | The command line: `mistnet snapshot` and `mistnet mcp`. |
 | `Mistnet.Mcp`, `Mistnet.Mcp.Tool` | The MCP server and its tools: `snapshot` and the five session tools. |
 
@@ -44,7 +45,8 @@ text output is in `Mistnet.Render`.
    DAP `hitCondition` "N". mistnet sends the path as the user wrote it. If
    hdb verifies no breakpoint of the file, mistnet sends the request again
    with other forms of the paths of the group. An absolute path has more
-   forms than a relative path (see "More paths for a breakpoint").
+   forms than a relative path (see "More paths for a breakpoint"). All of
+   this is in `Mistnet.Breakpoints`.
 7. `configurationDone`.
 8. Wait for `stopped`, `exited` or `terminated` within the stop timeout.
    Other events do not extend it. At each stop:
@@ -162,7 +164,7 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
   decodes only the messages and the fields that it uses.
 - **One run for the snapshot and the session.** The rules of a run are in
   `Mistnet.Run` only: go on, evaluate and change the breakpoints only at a
-  stop, keep the paths of the files with breakpoints, and send no
+  stop, keep the files with breakpoints, and send no
   `disconnect` while the program runs or when it did not start. So the
   snapshot and the session follow the same rules.
 - **A run takes its DAP server as a parameter.** `withRun`,
@@ -218,10 +220,10 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
   absolute path it tries three forms, until hdb verifies a breakpoint: the
   path as the user wrote it, the real path (without symbolic links and
   `..`), and the path through the project folder. When all fail for a file
-  outside the project folder, the text says that hdb may know the file by
-  another path. hdb pull request #424 compares the real paths. When
-  mistnet needs an hdb release with this change, the extra requests and
-  the hint can go.
+  outside the project folder, `Mistnet.Breakpoints` gives the breakpoint a
+  `PathHint`, and the text says that hdb may know the file by another
+  path. hdb pull request #424 compares the real paths. When mistnet needs
+  an hdb release with this change, the extra requests and the hint can go.
 - **Signals.** On SIGTERM, a GHC program ends at once, and no cleanup code
   runs. On SIGINT, GHC throws `UserInterrupt` to the main thread only, but
   the MCP server runs each tool call in its own thread. In both cases hdb
