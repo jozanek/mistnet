@@ -23,14 +23,14 @@ data SnapshotResult = SnapshotResult
 -- limit. hdb stops at the end, also after an exception or a signal.
 runSnapshot :: SnapshotRequest -> IO SnapshotResult
 runSnapshot req = withRun req $ \run statuses first -> do
-  (stops, end) <- collect run first []
+  (stops, end) <- collect run [] first
   output <- finishRun run
   pure (SnapshotResult (runRoot run) statuses stops output end)
   where
-    collect run outcome stops = case outcome of
+    collect run stops outcome = case outcome of
       OutcomeStop n stop
         | n >= requestMaxStops req -> pure (reverse (stop : stops), EndStopLimit)
-        | otherwise -> stepRun run ResumeContinue >>= \next -> collect run next (stop : stops)
+        | otherwise -> stepRun run ResumeContinue >>= collect run (stop : stops)
       -- The program still runs.
       OutcomeRunning seconds -> pure (reverse stops, EndTimeout seconds)
       OutcomeEnd end -> pure (reverse stops, end)

@@ -10,8 +10,8 @@
 --   stop.
 -- * Keep the paths of the files where hdb has breakpoints, to remove them
 --   later.
--- * Send no @disconnect@ while the program runs, or when it did not start:
---   hdb does not answer then.
+-- * Send no @disconnect@ while the program runs, or when it did not start.
+--   'finishRun' says why.
 module Mistnet.Run
   ( -- * Request
     SnapshotRequest (..)
@@ -251,7 +251,8 @@ isFailure (EndLoadFailed _) = True
 isFailure (EndFailed _) = True
 isFailure _ = False
 
--- | A run of the program under hdb. 'withRun' gives one.
+-- | A run of the program under hdb. 'withRun' gives one. Use it from one
+-- thread only: its operations read and change its state in separate steps.
 data Run = Run
   { runRequest :: SnapshotRequest
   -- ^ The request, with the real path of the project folder.
