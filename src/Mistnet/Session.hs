@@ -12,6 +12,7 @@
 module Mistnet.Session
   ( Sessions
   , newSessions
+  , newSessionsWith
   , closeSessions
   , Reply (..)
   , Exit (..)
@@ -40,6 +41,8 @@ import System.Timeout (timeout)
 data Sessions = Sessions
   { sessionsIdle :: Seconds
   -- ^ A session ends after this time without a call.
+  , sessionsConnector :: Connector
+  -- ^ How each session gets its connected client.
   , sessionsLast :: MVar (Maybe Session)
   -- ^ The last session that started. It can be over. A call to the session
   -- holds the 'MVar' until it has its answer, so the calls run one at a
@@ -91,7 +94,11 @@ data Answer
   deriving (Eq, Show)
 
 newSessions :: Seconds -> IO Sessions
-newSessions idle = Sessions idle <$> newMVar Nothing
+newSessions = newSessionsWith hdbConnector
+
+-- | 'newSessions' with another way to get the connected client.
+newSessionsWith :: Connector -> Seconds -> IO Sessions
+newSessionsWith connector idle = Sessions idle connector <$> newMVar Nothing
 
 -- | End the open session, if there is one. hdb has stopped when this
 -- returns.
@@ -115,7 +122,7 @@ startSession sessions req = do
     exit <- newEmptyTMVarIO
     first <- newEmptyTMVarIO
     thread <- forkIOWithUnmask $ \unmask ->
-      try (unmask (runSession (sessionsIdle sessions) req mailbox first))
+      try (unmask (runSession (sessionsConnector sessions) (sessionsIdle sessions) req mailbox first))
         >>= atomically . putTMVar exit . either exitOnException id
     let session = Session thread mailbox exit
     pure (Just session, (session, first))
@@ -176,9 +183,9 @@ stopSession session = do
 
 -- | The session thread. An answer that ends the session goes out after hdb
 -- has stopped.
-runSession :: Seconds -> RunRequest -> TMVar (Command, TMVar Reply) -> TMVar Reply -> IO Exit
-runSession idle req mailbox first = do
-  (exit, lastReply) <- withRun req $ \run statuses outcome -> answer run first (Started statuses) outcome
+runSession :: Connector -> Seconds -> RunRequest -> TMVar (Command, TMVar Reply) -> TMVar Reply -> IO Exit
+runSession connector idle req mailbox first = do
+  (exit, lastReply) <- withRun connector req $ \run statuses outcome -> answer run first (Started statuses) outcome
   traverse_ (\(replyVar, reply) -> atomically (putTMVar replyVar reply)) lastReply
   pure exit
   where
