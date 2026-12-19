@@ -23,14 +23,14 @@ renderTests =
         renderBreakpointSpec (BreakpointSpec "src/X.hs" 10 (Just "n > 2") (Just 3))
           @?= "src/X.hs:10 skip 3 if n > 2"
     , testCase "end lines" $ do
-        endLine (EndFinished (Just 1)) @?= "End: the program finished with exit code 1."
-        endLine (EndFinished Nothing) @?= "End: the program finished."
-        endLine (EndTimeout 60)
+        endLine (RunEnded (EndFinished (Just 1))) @?= "End: the program finished with exit code 1."
+        endLine (RunEnded (EndFinished Nothing)) @?= "End: the program finished."
+        endLine (StopTimeout 60)
           @?= "End: the program did not stop or finish within 60 s. mistnet ended the session."
-        endLine (EndFailed (NoHdb (Just "/opt/hdb"))) @?= "End: mistnet failed: cannot find hdb at /opt/hdb"
+        endLine (RunEnded (EndFailed (NoHdb (Just "/opt/hdb")))) @?= "End: mistnet failed: cannot find hdb at /opt/hdb"
     , testCase "the text of each failure" $
         mapM_
-          (\(failure, text) -> endLine (EndFailed failure) @?= "End: mistnet failed: " <> text)
+          (\(failure, text) -> endLine (RunEnded (EndFailed failure)) @?= "End: mistnet failed: " <> text)
           [ (NoHdb Nothing, "cannot find hdb on PATH. Install hdb 0.15.0.0, or give the path to hdb.")
           , (NoConnection HdbExited, "hdb exited before it accepted a connection")
           , (NoConnection (NotAccepted 30), "hdb did not accept a connection within 30 s")
@@ -50,13 +50,13 @@ renderTests =
           , (ClientFailure (Failed "next" Nothing), "hdb could not do next: no message")
           ]
     , testCase "a failed load has no line about the program output" $
-        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (EndLoadFailed "Error: x\nsecond line"))
+        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (RunEnded (EndLoadFailed "Error: x\nsecond line")))
           @?= "End: hdb could not load the project. Its output:\n  Error: x\n  second line\n"
     , testCase "a failed session without a stop has no line about the program output" $
-        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (EndFailed (NoHdb (Just "/opt/hdb"))))
+        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (RunEnded (EndFailed (NoHdb (Just "/opt/hdb")))))
           @?= "End: mistnet failed: cannot find hdb at /opt/hdb\n"
     , testCase "a program that ran without output says so" $
-        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (EndFinished Nothing))
+        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (RunEnded (EndFinished Nothing)))
           @?= "Program output: none\n\nEnd: the program finished.\n"
     , testCase "a breakpoint that is not verified, in a file outside the project folder, gets a hint" $ do
         notVerified "app/Main.hs" @?= "  app/Main.hs:2  not verified: hdb cannot stop at this line"
@@ -124,11 +124,17 @@ renderTests =
     endLine end = last (T.lines (renderSnapshot sample {resultStops = [], resultEnd = end}))
     breakpointLines statuses =
       take (length statuses) . drop 1 . T.lines $
-        renderSnapshot (SnapshotResult "/work/demo" statuses [] "" (EndFinished Nothing))
+        renderSnapshot (SnapshotResult "/work/demo" statuses [] "" (RunEnded (EndFinished Nothing)))
     notVerified file =
       T.lines
         ( renderSnapshot
-            (SnapshotResult "/work/demo" [BreakpointStatus (breakpointAt file 2) (NotVerified Nothing)] [] "" (EndFinished Nothing))
+            ( SnapshotResult
+                "/work/demo"
+                [BreakpointStatus (breakpointAt file 2) (NotVerified Nothing)]
+                []
+                ""
+                (RunEnded (EndFinished Nothing))
+            )
         )
         !! 1
 
@@ -176,5 +182,5 @@ sample =
             }
         ]
     , resultOutput = "start\napple: 6\n"
-    , resultEnd = EndStopLimit
+    , resultEnd = StopLimit
     }

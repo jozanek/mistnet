@@ -26,7 +26,7 @@ failureTests =
           result <- snapshot "broken" (\r -> r {requestTraceFile = Just trace})
           let text = renderSnapshot result
           case resultEnd result of
-            EndLoadFailed _ -> pure ()
+            RunEnded (EndLoadFailed _) -> pure ()
             other -> assertFailure ("expected a load failure, got " ++ show other)
           assertBool ("no compiler error in:\n" ++ T.unpack text) $
             "app/Main.hs:4:18: error:" `T.isInfixOf` text && "No instance for" `T.isInfixOf` text
@@ -40,7 +40,7 @@ failureTests =
         result <- snapshot "nodep" id
         let text = renderSnapshot result
         case resultEnd result of
-          EndLoadFailed _ -> pure ()
+          RunEnded (EndLoadFailed _) -> pure ()
           other -> assertFailure ("expected a load failure, got " ++ show other)
         assertBool ("no cabal error in:\n" ++ T.unpack text) $
           "unknown package: no-such-package-xyz" `T.isInfixOf` text
@@ -54,7 +54,7 @@ failureTests =
           start <- getMonotonicTime
           result <- snapshot "idle" (\r -> r {requestStopTimeout = 3, requestTraceFile = Just trace})
           end <- getMonotonicTime
-          resultEnd result @?= EndTimeout 3
+          resultEnd result @?= StopTimeout 3
           resultOutput result @?= "waiting\n"
           -- About 5 s on a warm machine. The limit is higher, because a CI
           -- runner may load the project slowly. It still catches a hang.
@@ -64,12 +64,12 @@ failureTests =
           assertBool "mistnet sent disconnect while the program ran" (not sent)
     , testCase "hdb is not found" $ do
         result <- snapshot "counter" (\r -> r {requestHdb = Just "/nonexistent/hdb"})
-        resultEnd result @?= EndFailed (NoHdb (Just "/nonexistent/hdb"))
+        resultEnd result @?= RunEnded (EndFailed (NoHdb (Just "/nonexistent/hdb")))
     , testCase "the entry file does not exist" $ do
         result <- snapshot "counter" (\r -> r {requestEntryFile = "app/Missing.hs"})
         -- cabal reports the missing file, so this is a failed load.
         case resultEnd result of
-          EndLoadFailed _ -> pure ()
+          RunEnded (EndLoadFailed _) -> pure ()
           other -> assertFailure ("expected a load failure, got " ++ show other)
         let text = renderSnapshot result
         assertBool ("the missing file is not in:\n" ++ T.unpack text) ("app/Missing.hs" `T.isInfixOf` text)
