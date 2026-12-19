@@ -70,8 +70,8 @@ renderTests =
               \ write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
     , testCase "a breakpoint that is not verified gets no hint when hdb verified another one in the same file" $ do
         let lib = "/work/lib/src/Lib.hs"
-            verified file line = BreakpointStatus (breakpointAt file line) True (Just line) Nothing
-            unverified file line = BreakpointStatus (breakpointAt file line) False Nothing Nothing
+            verified file line = BreakpointStatus (breakpointAt file line) (Verified (Just line))
+            unverified file line = BreakpointStatus (breakpointAt file line) (NotVerified Nothing)
         breakpointLines [verified lib 4, unverified lib 2]
           @?= [ "  /work/lib/src/Lib.hs:4  verified"
               , "  /work/lib/src/Lib.hs:2  not verified: hdb cannot stop at this line"
@@ -82,6 +82,9 @@ renderTests =
                 \ or hdb knows this file by another path. The file is outside the project folder:\
                 \ write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
               ]
+    , testCase "a breakpoint without an answer from hdb says so" $
+        breakpointLines [BreakpointStatus (breakpointAt "app/Main.hs" 9) NoAnswer]
+          @?= ["  app/Main.hs:9  not verified: hdb sent no answer for this breakpoint"]
     , testCase "the answers of a session while the program runs" $ do
         let stillRuns =
               "The program did not stop or finish within 60 s. It still runs, and the session is open.\
@@ -125,7 +128,7 @@ renderTests =
     notVerified file =
       T.lines
         ( renderSnapshot
-            (SnapshotResult "/work/demo" [BreakpointStatus (breakpointAt file 2) False Nothing Nothing] [] "" (EndFinished Nothing))
+            (SnapshotResult "/work/demo" [BreakpointStatus (breakpointAt file 2) (NotVerified Nothing)] [] "" (EndFinished Nothing))
         )
         !! 1
 
@@ -134,13 +137,11 @@ sample =
   SnapshotResult
     { resultProjectRoot = "/work/demo"
     , resultBreakpoints =
-        [ BreakpointStatus (breakpointAt "app/Main.hs" 17) True (Just 17) Nothing
-        , BreakpointStatus (breakpointAt "app/Main.hs" 3) True (Just 5) Nothing
+        [ BreakpointStatus (breakpointAt "app/Main.hs" 17) (Verified (Just 17))
+        , BreakpointStatus (breakpointAt "app/Main.hs" 3) (Verified (Just 5))
         , BreakpointStatus
             (BreakpointSpec "app/Main.hs" 40 (Just "n > 2") (Just 1))
-            False
-            Nothing
-            (Just "no code at this line")
+            (NotVerified (Just "no code at this line"))
         ]
     , resultStops =
         [ Stop
