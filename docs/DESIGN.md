@@ -18,7 +18,7 @@ text output is in `Mistnet.Render`.
 | `Mistnet.Run.Types` | The types of a run: what it takes (`RunRequest`), what it gives, and how it fails (`Failure`). Also the functions that turn three parts of hdb's answers at a stop into these types (see "hdb's conventions in the core"). |
 | `Mistnet.Snapshot` | One snapshot: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. A `SnapshotRequest` is a `RunRequest` and the stop limit. `runSnapshot` calls `stepRun` until the stop limit. A `SnapshotEnd` is the end of the run, the stop limit, or a stop timeout. A run gives an `End` only when the program finished or the run failed. |
 | `Mistnet.Session` | The debug session with state: one thread per session, its mailbox, and the idle time. Its start takes a `RunRequest`: a session has no stop limit. |
-| `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. It writes the text of every failure. It imports no `Mistnet.Dap` module. |
+| `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. It writes the text of every failure. It imports no `Mistnet.Dap` module, but it sees the client's errors through `Mistnet.Run.Types`, so a new client error also needs a change here. |
 | `Mistnet.Options` | Check the input of both interfaces, and build the request: `buildRunRequest` for a session start, `buildSnapshotRequest` for a snapshot. Also the breakpoint syntax. |
 | `Mistnet.Cli` | The command line: `mistnet snapshot` and `mistnet mcp`. |
 | `Mistnet.Mcp`, `Mistnet.Mcp.Tool` | The MCP server and its tools: `snapshot` and the five session tools. |
@@ -176,9 +176,10 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
   load timeout, or a reply that mistnet cannot read), and `ClientError`
   and `ConnectError` in `Mistnet.Dap.Client` (no reply in time, a closed
   connection, a failed request). A text in a value comes from hdb, from
-  an exception or from a decoder. `Mistnet.Render` writes their
-  sentences. The input checks of the interfaces (`Mistnet.Options`,
-  `Mistnet.Mcp`) still give their messages as text.
+  an exception or from a decoder (aeson's or mistnet's own).
+  `Mistnet.Render` writes their sentences. The input checks of the
+  interfaces (`Mistnet.Options`, `Mistnet.Mcp`) still give their
+  messages as text.
 - **No expansion of lazy variables.** A `variables` request on a lazy
   variable forces it. If the value throws, the hdb session ends (hdb issue
   #405). So the locals show `_` for a value that is not evaluated yet, and

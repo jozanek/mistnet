@@ -94,7 +94,7 @@ data ClientError
   deriving (Eq, Show)
 
 -- | Why the connection to hdb closed. A text comes from an exception or
--- from a decoder.
+-- from a decoder (aeson's or mistnet's own).
 data CloseReason
   = -- | mistnet could not send a message to hdb.
     SendFailed Text

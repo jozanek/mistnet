@@ -109,7 +109,8 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
       | otherwise = outputSection "New program output" output
 
     startFailure (ExitFailed problem) = "the session failed before its first stop: " <> problem
-    startFailure _ = "the session stopped before its first stop"
+    startFailure ExitEnded = "the session stopped before its first stop"
+    startFailure (ExitIdle _) = "the session stopped before its first stop"
 
 -- | A time in minutes when it is a whole number of minutes, else in seconds.
 duration :: Seconds -> Text
