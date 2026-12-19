@@ -11,14 +11,14 @@ text output is in `Mistnet.Render`.
 |---|---|
 | `Mistnet.Dap.Framing` | Write and read the `Content-Length` header of each DAP message. Pure functions. |
 | `Mistnet.Dap.Message` | The DAP messages that mistnet uses. Only the fields that it reads. |
-| `Mistnet.Dap.Client` | The TCP connection, a reader thread, requests, events, output and the trace file. |
+| `Mistnet.Dap.Client` | The TCP connection, a reader thread, requests, events, output and the trace file. Its errors are values: `ClientError` and `ConnectError`. |
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
 | `Mistnet.Signals` | Stop hdb when SIGTERM or SIGINT stops mistnet. |
 | `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` starts hdb, loads the project and waits for the first stop. After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the number of stops, the paths of the files with breakpoints, and the output that it gave so far. |
-| `Mistnet.Run.Types` | The types of a run: what it takes (`RunRequest`) and what it gives. Also the functions that turn three parts of hdb's answers at a stop into these types (see "hdb's conventions in the core"). |
+| `Mistnet.Run.Types` | The types of a run: what it takes (`RunRequest`), what it gives, and how it fails (`Failure`). Also the functions that turn three parts of hdb's answers at a stop into these types (see "hdb's conventions in the core"). |
 | `Mistnet.Snapshot` | One snapshot: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. A `SnapshotRequest` is a `RunRequest` and the stop limit. `runSnapshot` calls `stepRun` until the stop limit. |
 | `Mistnet.Session` | The debug session with state: one thread per session, its mailbox, and the idle time. Its start takes a `RunRequest`: a session has no stop limit. |
-| `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. It imports no `Mistnet.Dap` module. |
+| `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. It writes the text of every failure. It imports no `Mistnet.Dap` module. |
 | `Mistnet.Options` | Check the input of both interfaces, and build the request: `buildRunRequest` for a session start, `buildSnapshotRequest` for a snapshot. Also the breakpoint syntax. |
 | `Mistnet.Cli` | The command line: `mistnet snapshot` and `mistnet mcp`. |
 | `Mistnet.Mcp`, `Mistnet.Mcp.Tool` | The MCP server and its tools: `snapshot` and the five session tools. |
@@ -171,6 +171,14 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
   the frame ID (`Frame`). So `Mistnet.Render` does not read these
   conventions. The comments on these types and on the functions that
   build them give hdb's rules.
+- **Failures are values.** The core gives each failure as a value, not as
+  a sentence: `Failure` in `Mistnet.Run.Types` (for example no hdb, a
+  load timeout, or a reply that mistnet cannot read), and `ClientError`
+  and `ConnectError` in `Mistnet.Dap.Client` (no reply in time, a closed
+  connection, a failed request). A text in a value comes from hdb, from
+  an exception or from a decoder. `Mistnet.Render` writes their
+  sentences. The input checks of the interfaces (`Mistnet.Options`,
+  `Mistnet.Mcp`) still give their messages as text.
 - **No expansion of lazy variables.** A `variables` request on a lazy
   variable forces it. If the value throws, the hdb session ends (hdb issue
   #405). So the locals show `_` for a value that is not evaluated yet, and

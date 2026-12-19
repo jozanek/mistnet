@@ -3,6 +3,9 @@
 -- | The types of a debug run ("Mistnet.Run"): what a run takes, and what it
 -- gives. Also the functions that turn hdb's answers at a stop into these
 -- types. Their comments give hdb's rules.
+--
+-- A failure is a value ('Failure'), not a sentence. "Mistnet.Render" writes
+-- all text.
 module Mistnet.Run.Types
   ( -- * What a run takes
     RunRequest (..)
@@ -23,6 +26,12 @@ module Mistnet.Run.Types
   , Evaluation (..)
   , ExceptionInfo (..)
 
+    -- * How a run fails
+  , Failure (..)
+  , ClientError (..)
+  , CloseReason (..)
+  , ConnectError (..)
+
     -- * How the program goes on
   , Resume (..)
 
@@ -34,7 +43,7 @@ module Mistnet.Run.Types
 
 import Data.Text (Text)
 import Data.Text qualified as T
-import Mistnet.Dap.Client (Seconds)
+import Mistnet.Dap.Client (ClientError (..), CloseReason (..), ConnectError (..), Seconds)
 import Mistnet.Dap.Message (ExceptionInfo (..))
 import Mistnet.Dap.Message qualified as Dap
 
@@ -118,8 +127,9 @@ data Stop = Stop
   , stopLocals :: [Local]
   , stopValues :: [(Text, Evaluation)]
   -- ^ Each expression of the request, and its result.
-  , stopProblems :: [Text]
-  -- ^ What mistnet could not get at this stop.
+  , stopProblems :: [Failure]
+  -- ^ Why mistnet could not get a part of this stop. Only 'ClientFailure'
+  -- or 'UnreadableReply'.
   }
   deriving (Eq, Show)
 
@@ -145,8 +155,8 @@ data Local = Local
 
 -- | The result of an expression.
 data Evaluation
-  = -- | mistnet got no result. The text says why.
-    CouldNotEvaluate Text
+  = -- | mistnet got no result. Only 'ClientFailure' or 'UnreadableReply'.
+    CouldNotEvaluate Failure
   | -- | The evaluation threw an exception. The text describes it.
     Threw Text
   | -- | A value, and its type.
@@ -165,7 +175,7 @@ data End
   | -- | hdb could not load the project. The text is hdb's output, or the
     -- output of the failed @cabal@ command.
     EndLoadFailed Text
-  | EndFailed Text
+  | EndFailed Failure
   deriving (Eq, Show)
 
 -- | mistnet could not load the project or run the program.
@@ -173,6 +183,27 @@ isFailure :: End -> Bool
 isFailure (EndLoadFailed _) = True
 isFailure (EndFailed _) = True
 isFailure _ = False
+
+-- | Why mistnet could not start or go on with a run, or could not get a
+-- part of a stop. A text in it comes from hdb, from an exception or from a
+-- decoder.
+data Failure
+  = -- | No hdb at the given path, or on PATH ('Nothing').
+    NoHdb (Maybe FilePath)
+  | -- | mistnet could not connect to hdb.
+    NoConnection ConnectError
+  | -- | hdb did not finish loading the project within this time.
+    LoadTimeout Seconds
+  | -- | A request to hdb, or a wait for an event, failed.
+    ClientFailure ClientError
+  | -- | mistnet cannot read the reply to the command. The text says why.
+    UnreadableReply Text Text
+  | -- | mistnet cannot read a @stopped@ event. The text says why.
+    UnreadableStoppedEvent Text
+  | -- | A @stopped@ event without a thread ID. mistnet needs the thread to
+    -- look at the stop and to go on.
+    NoThread
+  deriving (Eq, Show)
 
 -- | How the program goes on from a stop.
 data Resume

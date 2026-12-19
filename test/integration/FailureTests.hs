@@ -64,7 +64,7 @@ failureTests =
           assertBool "mistnet sent disconnect while the program ran" (not sent)
     , testCase "hdb is not found" $ do
         result <- snapshot "counter" (\r -> r {requestHdb = Just "/nonexistent/hdb"})
-        resultEnd result @?= EndFailed "cannot find hdb at /nonexistent/hdb"
+        resultEnd result @?= EndFailed (NoHdb (Just "/nonexistent/hdb"))
     , testCase "the entry file does not exist" $ do
         result <- snapshot "counter" (\r -> r {requestEntryFile = "app/Missing.hs"})
         -- cabal reports the missing file, so this is a failed load.

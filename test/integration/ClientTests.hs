@@ -23,20 +23,20 @@ clientTests =
   testGroup
     "Client"
     [ testCase "hdb runs a program to the end" $ do
-        hdb <- findHdb Nothing >>= orFail
+        hdb <- findHdb Nothing >>= maybe (assertFailure "cannot find hdb on PATH") pure
         root <- makeAbsolute "test/integration/programs/counter"
         withSystemTempDirectory "mistnet-test" $ \tmp ->
           bracket (startHdb hdb root (tmp </> "hdb.log")) stopHdb $ \p -> do
             client <- connectClient Nothing (hdbPort p) 10 (hdbRunning p) >>= orFail
             flip finally (closeClient client) $ do
-              _ <- request client 10 "initialize" initializeArguments >>= orFailWith
-              _ <- request client 60 "launch" (launchArguments root "app/Main.hs") >>= orFailWith
-              initialized <- nextEvent client 60 >>= orFailWith
+              _ <- request client 10 "initialize" initializeArguments >>= orFail
+              _ <- request client 60 "launch" (launchArguments root "app/Main.hs") >>= orFail
+              initialized <- nextEvent client 60 >>= orFail
               eventName initialized @?= "initialized"
               _ <-
                 request client 300 "setExceptionBreakpoints" (object ["filters" .= ([] :: [Text])])
-                  >>= orFailWith
-              _ <- request client 30 "configurationDone" Null >>= orFailWith
+                  >>= orFail
+              _ <- request client 30 "configurationDone" Null >>= orFail
               waitForTerminated client
               output <- outputSoFar client
               let programOutput =
@@ -74,11 +74,8 @@ launchArguments root entry =
 
 waitForTerminated :: Client -> IO ()
 waitForTerminated client = do
-  event <- nextEvent client 60 >>= orFailWith
+  event <- nextEvent client 60 >>= orFail
   unless (eventName event == "terminated") (waitForTerminated client)
 
-orFail :: Either Text a -> IO a
-orFail = either (assertFailure . T.unpack) pure
-
-orFailWith :: Either ClientError a -> IO a
-orFailWith = either (assertFailure . T.unpack . describeClientError) pure
+orFail :: Show e => Either e a -> IO a
+orFail = either (assertFailure . show) pure

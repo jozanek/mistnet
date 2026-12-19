@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | Start and stop the hdb DAP server.
 module Mistnet.Hdb
   ( HdbProcess
@@ -14,8 +12,6 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, bracket, try, uninterruptibleMask_)
 import Control.Monad (forM_, unless, void, when)
 import Data.Maybe (isNothing, mapMaybe)
-import Data.Text (Text)
-import Data.Text qualified as T
 import Network.Socket qualified as N
 import System.Directory (doesFileExist, findExecutable)
 import System.Environment (getEnvironment)
@@ -30,16 +26,13 @@ data HdbProcess = HdbProcess
   , hdbPort :: N.PortNumber
   }
 
--- | Find the hdb executable: the given path, or @hdb@ on PATH.
-findHdb :: Maybe FilePath -> IO (Either Text FilePath)
+-- | Find the hdb executable: the given path, or @hdb@ on PATH. 'Nothing'
+-- when there is none.
+findHdb :: Maybe FilePath -> IO (Maybe FilePath)
 findHdb (Just path) = do
   exists <- doesFileExist path
-  if exists
-    then pure (Right path)
-    else maybe (Left ("cannot find hdb at " <> T.pack path)) Right <$> findExecutable path
-findHdb Nothing =
-  maybe (Left "cannot find hdb on PATH. Install hdb 0.15.0.0, or give the path to hdb.") Right
-    <$> findExecutable "hdb"
+  if exists then pure (Just path) else findExecutable path
+findHdb Nothing = findExecutable "hdb"
 
 -- | A TCP port on 127.0.0.1 that is free now.
 freePort :: IO N.PortNumber

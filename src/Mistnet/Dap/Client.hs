@@ -4,10 +4,13 @@
 -- | A small DAP client that talks to hdb over TCP.
 --
 -- Every wait has a timeout. When the connection to hdb closes, every wait
--- ends at once with 'Closed'.
+-- ends at once with 'Closed'. The errors are values: "Mistnet.Render"
+-- writes their text.
 module Mistnet.Dap.Client
   ( Client
   , ClientError (..)
+  , CloseReason (..)
+  , ConnectError (..)
   , OutputLine (..)
   , Seconds
   , connectClient
@@ -16,7 +19,6 @@ module Mistnet.Dap.Client
   , disconnect
   , nextEvent
   , outputSoFar
-  , describeClientError
   , cradleErrorOutput
   ) where
 
@@ -68,7 +70,7 @@ data Client = Client
   , clientEvents :: TQueue Event
   , clientOutput :: TVar [OutputLine]
   -- ^ Newest first.
-  , clientClosed :: TVar (Maybe Text)
+  , clientClosed :: TVar (Maybe CloseReason)
   -- ^ Why the connection closed, if it did.
   , clientEnded :: TVar Bool
   -- ^ hdb sent a @terminated@ event.
@@ -78,21 +80,41 @@ data Client = Client
   }
 
 data ClientError
-  = -- | No reply or event in time. The text says what mistnet waited for.
-    TimedOut Text
-  | -- | The connection to hdb closed. The text gives the reason.
-    Closed Text
+  = -- | hdb did not answer the request (the command) within the time.
+    NoReply Text Seconds
+  | -- | hdb sent no event within the time.
+    NoEvent Seconds
+  | -- | The connection to hdb closed.
+    Closed CloseReason
   | -- | The debug session ended before hdb sent the reply.
     Ended
-  | -- | hdb answered with an error: the command and hdb's message.
-    Failed Text Text
+  | -- | hdb answered with an error: the command, and hdb's message if it
+    -- sent one.
+    Failed Text (Maybe Text)
   deriving (Eq, Show)
 
-describeClientError :: ClientError -> Text
-describeClientError (TimedOut what) = what
-describeClientError (Closed why) = why
-describeClientError Ended = "the debug session ended"
-describeClientError (Failed command message) = "hdb could not do " <> command <> ": " <> message
+-- | Why the connection to hdb closed. A text comes from an exception or
+-- from a decoder.
+data CloseReason
+  = -- | mistnet could not send a message to hdb.
+    SendFailed Text
+  | -- | mistnet could not read from the connection.
+    ReadFailed Text
+  | -- | A message from hdb had a bad header.
+    BadHeader Text
+  | -- | mistnet could not decode a message from hdb.
+    BadMessage Text
+  | -- | hdb closed the connection.
+    ClosedByHdb
+  deriving (Eq, Show)
+
+-- | Why mistnet could not connect to hdb.
+data ConnectError
+  = -- | hdb exited before it accepted a connection.
+    HdbExited
+  | -- | hdb did not accept a connection within the time.
+    NotAccepted Seconds
+  deriving (Eq, Show)
 
 -- | hdb reports a failed load of the project (for example a @cabal@ error)
 -- as the text of a Haskell record:
@@ -121,7 +143,7 @@ cradleErrorOutput message = do
 --
 -- hdb prints its "Running DAP server" line before it opens the port. So
 -- retry until the timeout ends. Stop early when hdb exits.
-connectClient :: Maybe FilePath -> N.PortNumber -> Seconds -> IO Bool -> IO (Either Text Client)
+connectClient :: Maybe FilePath -> N.PortNumber -> Seconds -> IO Bool -> IO (Either ConnectError Client)
 connectClient traceFile port seconds hdbStillRunning = do
   deadline <- (+ fromIntegral seconds) <$> getMonotonicTime
   connected <- connectLoop deadline
@@ -137,9 +159,8 @@ connectClient traceFile port seconds hdbStillRunning = do
           running <- hdbStillRunning
           now <- getMonotonicTime
           if
-            | not running -> pure (Left "hdb exited before it accepted a connection")
-            | now > deadline ->
-                pure (Left ("hdb did not accept a connection within " <> tshow seconds <> " s"))
+            | not running -> pure (Left HdbExited)
+            | now > deadline -> pure (Left (NotAccepted seconds))
             | otherwise -> threadDelay 100000 >> connectLoop deadline
 
 openConnection :: N.PortNumber -> IO N.Socket
@@ -209,18 +230,17 @@ exchange c seconds command arguments alsoEnd = do
   case sent of
     Left (e :: IOException) -> do
       atomically (modifyTVar' (clientPending c) (Map.delete seqNo))
-      pure (Left (Closed ("sending to hdb failed: " <> tshow e)))
+      pure (Left (Closed (SendFailed (tshow e))))
     Right () -> do
       result <-
         timeout (seconds * 1000000) . atomically $
           (Right <$> takeTMVar var) `orElse` closedError c `orElse` alsoEnd
       pure $ case result of
-        Nothing ->
-          Left (TimedOut ("hdb did not answer the " <> command <> " request within " <> tshow seconds <> " s"))
+        Nothing -> Left (NoReply command seconds)
         Just (Left err) -> Left err
         Just (Right response)
           | responseSuccess response -> Right (responseBody response)
-          | otherwise -> Left (Failed command (fromMaybe "no message" (responseMessage response)))
+          | otherwise -> Left (Failed command (responseMessage response))
 
 -- | Wait for the next event. Output events do not count: see 'outputSoFar'.
 nextEvent :: Client -> Seconds -> IO (Either ClientError Event)
@@ -228,7 +248,7 @@ nextEvent c seconds = do
   result <-
     timeout (seconds * 1000000) . atomically $
       (Right <$> readTQueue (clientEvents c)) `orElse` closedError c
-  pure (fromMaybe (Left (TimedOut ("hdb sent no event within " <> tshow seconds <> " s"))) result)
+  pure (fromMaybe (Left (NoEvent seconds)) result)
 
 -- | All output events so far, oldest first.
 outputSoFar :: Client -> IO [OutputLine]
@@ -242,18 +262,18 @@ endedError c = readTVar (clientEnded c) >>= check >> pure (Left Ended)
 
 readLoop :: Client -> IO ()
 readLoop c =
-  go BS.empty `catch` \(e :: SomeException) -> markClosed c ("reading from hdb failed: " <> tshow e)
+  go BS.empty `catch` \(e :: SomeException) -> markClosed c (ReadFailed (tshow e))
   where
     go buffer =
       case splitFrame buffer of
-        Left err -> markClosed c ("bad DAP header from hdb: " <> T.pack err)
+        Left err -> markClosed c (BadHeader (T.pack err))
         Right (Just (body, rest)) -> do
           ok <- handleMessage c body
           when ok (go rest)
         Right Nothing -> do
           chunk <- recv (clientSocket c) 65536
           if BS.null chunk
-            then markClosed c "hdb closed the connection"
+            then markClosed c ClosedByHdb
             else go (buffer <> chunk)
 
 -- | Handle one message from hdb. 'False' means that the connection cannot
@@ -262,7 +282,7 @@ handleMessage :: Client -> ByteString -> IO Bool
 handleMessage c body =
   case eitherDecodeStrict body >>= \value -> (,) value <$> decodeIncoming value of
     Left err -> do
-      markClosed c ("bad DAP message from hdb: " <> T.pack err)
+      markClosed c (BadMessage (T.pack err))
       pure False
     Right (value, message) -> do
       traceMessage c "<-" value
@@ -293,7 +313,7 @@ sendMessage c value = withMVar (clientSendLock c) $ \() -> do
 nextSeq :: Client -> IO Int
 nextSeq c = atomically (stateTVar (clientNextSeq c) (\n -> (n, n + 1)))
 
-markClosed :: Client -> Text -> IO ()
+markClosed :: Client -> CloseReason -> IO ()
 markClosed c why = atomically (modifyTVar' (clientClosed c) (Just . fromMaybe why))
 
 traceMessage :: Client -> Text -> Value -> IO ()

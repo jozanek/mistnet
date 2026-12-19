@@ -140,8 +140,7 @@ sessionTests =
           sessions <- newSessions 600
           started <- startSession sessions (defaultRequest root "app/Main.hs") {requestHdb = Just notHdb}
           case started of
-            Reply _ (Started [] (OutcomeEnd (EndFailed problem)) "")
-              | "the session failed before its first stop: " `T.isPrefixOf` problem -> pure ()
+            Reply _ (StartFailed (ExitFailed problem)) | not (T.null problem) -> pure ()
             other -> assertFailure ("expected a failed session with its reason, got " ++ show other)
           after <- stepSession sessions ResumeContinue
           case after of
