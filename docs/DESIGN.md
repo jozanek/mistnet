@@ -14,7 +14,7 @@ text output is in `Mistnet.Render`.
 | `Mistnet.Dap.Client` | The TCP connection, a reader thread, requests, events, output and the trace file. Its errors are values: `ClientError` and `ConnectError`. |
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
 | `Mistnet.Signals` | Stop hdb when SIGTERM or SIGINT stops mistnet. |
-| `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` gets a connected client from a `Connector`, loads the project and waits for the first stop. `hdbConnector` is the real connector (steps 1 to 3 and 10 below). After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the number of stops, the paths of the files with breakpoints, and the output that it gave so far. |
+| `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` connects to the DAP server of a `Connector`, loads the project and waits for the first stop. `hdbConnector` is the real connector (steps 1, 2 and 10 below). After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the number of stops, the paths of the files with breakpoints, and the output that it gave so far. |
 | `Mistnet.Run.Types` | The types of a run: what it takes (`RunRequest`), what it gives, and how it fails (`Failure`). Also the functions that turn three parts of hdb's answers at a stop into these types (see "hdb's conventions in the core"). |
 | `Mistnet.Snapshot` | One snapshot: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. A `SnapshotRequest` is a `RunRequest` and the stop limit. `runSnapshot` calls `stepRun` until the stop limit. A `SnapshotEnd` is the end of the run, the stop limit, or a stop timeout. A run gives an `End` only when the program finished or the run failed. |
 | `Mistnet.Session` | The debug session with state: one thread per session, its mailbox, and the idle time. Its start takes a `RunRequest`: a session has no stop limit. |
@@ -164,12 +164,13 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
   stop, keep the paths of the files with breakpoints, and send no
   `disconnect` while the program runs or when it did not start. So the
   snapshot and the session follow the same rules.
-- **A run takes its connection as a parameter.** `withRun`,
+- **A run takes its DAP server as a parameter.** `withRun`,
   `runSnapshotWith` and `newSessionsWith` take a `Connector`: it gives
-  the connected DAP client, and cleans up after the run. `hdbConnector`
-  does what steps 1 to 3 and 10 below say, and it registers the thread
-  with `Mistnet.Signals`. A test can give a connector that connects to a
-  DAP peer in the test process, which answers from a script.
+  the port of a DAP server, and cleans up after the run. The run itself
+  connects to the port and closes the connection. `hdbConnector` does
+  what steps 1, 2 and 10 above say, and it registers the thread with
+  `Mistnet.Signals`. A test can give the port of a DAP peer in the test
+  process, which answers from a script.
 - **hdb's conventions in the core.** `Mistnet.Run.Types` turns three
   parts of hdb's answers at a stop into its own types: the result of an
   expression (`Evaluation`), a local variable that the program has not
@@ -230,16 +231,17 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
 - **Test programs.** The integration tests run real hdb on the small
   programs in `test/integration/programs/`. Their line numbers matter,
   because the golden files contain them.
-- **A scripted DAP peer.** Real hdb does not take some paths on request:
-  a connection that closes during a request, a `stopped` event without a
-  thread ID, or an `exited` event without a `terminated` event. So the unit
-  tests (`ScriptedTests`) run the core against a DAP peer in the test
-  process (`ScriptedPeer`) that answers from a script. A `Connector`
-  connects the run to the peer in place of hdb. The peer also reports each
-  request that the script does not expect, so a test can check that
-  mistnet sends no `disconnect` while the program runs. These tests need
-  no hdb. The integration tests stay, to check that hdb still behaves as
-  the scripts assume.
+- **A scripted DAP peer.** Real hdb does not close the connection during a
+  request when a test asks for it. And hdb 0.15.0.0 never takes two other
+  paths: it always sends the thread ID in a `stopped` event, and it always
+  sends `terminated` before `exited`. mistnet handles both cases, because
+  another version of hdb can differ. So the unit tests (`ScriptedTests`)
+  run the core against a DAP peer in the test process (`ScriptedPeer`)
+  that answers from a script. A `Connector` gives the run the port of the
+  peer in place of hdb. The peer also reports each request that the script
+  does not expect, so a test can check that mistnet sends no `disconnect`
+  while the program runs. These tests need no hdb. The integration tests
+  stay, to check that hdb still behaves as the other scripts assume.
 - **No build-tool-depends.** The integration tests do not run the mistnet
   executable. With `build-tool-depends: mistnet:mistnet`, hdb cannot load
   this project: hie-bios loads all components in one multi-component

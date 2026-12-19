@@ -113,7 +113,10 @@ scriptedTests =
             other -> assertFailure ("expected one stop, got " ++ show other)
     , testCase "the connection closes while the program goes on" $
         withProject $ \root -> do
-          let script = atFirstStop root ++ [on "continue" [Hangup]]
+          -- hdb replies to continue before it waits for the program. So an hdb
+          -- that dies while the program runs closes the connection after the
+          -- reply.
+          let script = atFirstStop root ++ [on "continue" [Respond Null, Hangup]]
           scripted <- runScripted root id 2 script
           scriptedReport scripted @?= []
           let result = scriptedResult scripted

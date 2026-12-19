@@ -42,7 +42,7 @@ data Sessions = Sessions
   { sessionsIdle :: Seconds
   -- ^ A session ends after this time without a call.
   , sessionsConnector :: Connector
-  -- ^ How each session gets its connected client.
+  -- ^ Where each session connects to.
   , sessionsLast :: MVar (Maybe Session)
   -- ^ The last session that started. It can be over. A call to the session
   -- holds the 'MVar' until it has its answer, so the calls run one at a
@@ -96,7 +96,7 @@ data Answer
 newSessions :: Seconds -> IO Sessions
 newSessions = newSessionsWith hdbConnector
 
--- | 'newSessions' with another way to get the connected client.
+-- | 'newSessions' with another connector.
 newSessionsWith :: Connector -> Seconds -> IO Sessions
 newSessionsWith connector idle = Sessions idle connector <$> newMVar Nothing
 

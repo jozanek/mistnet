@@ -25,7 +25,7 @@ module ScriptedPeer
 
 import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, readMVar, tryPutMVar)
-import Control.Exception (IOException, bracket, catch, finally, onException)
+import Control.Exception (IOException, bracket, bracketOnError, catch, finally)
 import Control.Monad (unless, when)
 import Data.Aeson
 import Data.Aeson.Types (parseMaybe)
@@ -35,10 +35,8 @@ import Data.IORef
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Mistnet.Dap.Client (closeClient, connectClient)
 import Mistnet.Dap.Framing (encodeFrame, splitFrame)
 import Mistnet.Run (Connector)
-import Mistnet.Run.Types (Failure (..), RunRequest (..))
 import Network.Socket qualified as N
 import Network.Socket.ByteString (recv, sendAll)
 import System.Timeout (timeout)
@@ -91,22 +89,15 @@ withPeer script action =
       action (Peer port ref done)
 
 listenOnFreePort :: IO N.Socket
-listenOnFreePort = do
-  sock <- N.socket N.AF_INET N.Stream N.defaultProtocol
-  ( do
-      N.bind sock (N.SockAddrInet 0 (N.tupleToHostAddress (127, 0, 0, 1)))
-      N.listen sock 1
-    )
-    `onException` N.close sock
-  pure sock
+listenOnFreePort =
+  bracketOnError (N.socket N.AF_INET N.Stream N.defaultProtocol) N.close $ \sock -> do
+    N.bind sock (N.SockAddrInet 0 (N.tupleToHostAddress (127, 0, 0, 1)))
+    N.listen sock 1
+    pure sock
 
--- | A connector that connects to the peer, in place of starting hdb.
+-- | A connector that gives the peer, in place of starting hdb.
 peerConnector :: Peer -> Connector
-peerConnector peer req action = do
-  connected <- connectClient (requestTraceFile req) (peerPort peer) 10 (pure True)
-  case connected of
-    Left problem -> action (Left (NoConnection problem))
-    Right client -> action (Right client) `finally` closeClient client
+peerConnector peer _ action = action (Right (peerPort peer, pure True))
 
 -- | The requests that the peer got: the command and the arguments, in order.
 peerRequests :: Peer -> IO [(Text, Value)]
@@ -114,7 +105,8 @@ peerRequests peer = reverse . stateSeen <$> readIORef (peerState peer)
 
 -- | What went wrong in the script: a request that the script did not
 -- expect, and steps that no request used. An empty list means that mistnet
--- sent exactly the requests of the script.
+-- sent exactly the requests of the script, up to a 'Hangup'. After it, the
+-- peer reads nothing, so it does not see later requests.
 --
 -- Call it after the run. It waits until the connection has ended (for at
 -- most 1 s), so that a request that mistnet sends without a wait for its

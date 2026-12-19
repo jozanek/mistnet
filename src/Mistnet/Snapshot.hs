@@ -58,7 +58,7 @@ snapshotFailed (StopTimeout _) = False
 runSnapshot :: SnapshotRequest -> IO SnapshotResult
 runSnapshot = runSnapshotWith hdbConnector
 
--- | 'runSnapshot' with another way to get the connected client.
+-- | 'runSnapshot' with another connector.
 runSnapshotWith :: Connector -> SnapshotRequest -> IO SnapshotResult
 runSnapshotWith connector req = withRun connector (snapshotRunRequest req) $ \run statuses first -> do
   (stops, end) <- collect run [] first
