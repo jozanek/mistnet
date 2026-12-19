@@ -14,6 +14,7 @@ module Mistnet.Render
 import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Mistnet.Run
 import Mistnet.Session
 import Mistnet.Snapshot
 import System.FilePath (addTrailingPathSeparator, isAbsolute)
@@ -71,14 +72,14 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
     -- The note about _ comes only in the first answer, not after each stop.
     answerLines (Started statuses outcome output) =
       breakpointSection root statuses ++ outcomeLines outcome (startOutput outcome output) ++ note outcome
-    answerLines (Moved outcome output) = outcomeLines outcome (newOutput output)
+    answerLines (Moved outcome output) = outcomeLines outcome (newOutputSection output)
     answerLines (Evaluated values) = "Expressions:" : concatMap (indentBlock "  " . valueText) values
     answerLines (BreakpointsSet []) = ["Breakpoints: none"]
     answerLines (BreakpointsSet statuses) = "Breakpoints:" : statusLines root statuses
     answerLines ProgramRuns =
       ["The program runs, so there is no stop. Step to wait for a stop, or end the session."]
     answerLines (EndedOnRequest output) =
-      newOutput output ++ ["End: mistnet ended the session. The program did not finish."]
+      newOutputSection output ++ ["End: mistnet ended the session. The program did not finish."]
 
     note (OutcomeStop _ stop) = unevaluatedNote [stop]
     note _ = []
@@ -99,7 +100,7 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
     startOutput _ = programOutputSection False
 
     -- Later answers show only new output.
-    newOutput output
+    newOutputSection output
       | T.null output = []
       | otherwise = outputSection "New program output" output
 

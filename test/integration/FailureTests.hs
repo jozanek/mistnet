@@ -8,6 +8,7 @@ import Data.ByteString qualified as BS
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
 import Mistnet.Render (renderSnapshot)
+import Mistnet.Run
 import Mistnet.Snapshot
 import System.Directory (makeAbsolute)
 import System.FilePath ((</>))
@@ -47,15 +48,20 @@ failureTests =
           not ("CradleError" `T.isInfixOf` text) && not ("cradleErrorStderr" `T.isInfixOf` text)
         assertBool ("the command line in:\n" ++ T.unpack text) (not ("Failed command:" `T.isInfixOf` text))
         assertBool ("a line about the program in:\n" ++ T.unpack text) (not ("Program output" `T.isInfixOf` text))
-    , testCase "no stop within the stop timeout" $ do
-        start <- getMonotonicTime
-        result <- snapshot "idle" (\r -> r {requestStopTimeout = 3})
-        end <- getMonotonicTime
-        resultEnd result @?= EndTimeout 3
-        resultOutput result @?= "waiting\n"
-        -- About 5 s on a warm machine. The limit is higher, because a CI
-        -- runner may load the project slowly. It still catches a hang.
-        assertBool ("the snapshot took " ++ show (end - start) ++ " s") (end - start < 40)
+    , testCase "no stop within the stop timeout" $
+        withSystemTempDirectory "mistnet-test" $ \tmp -> do
+          let trace = tmp </> "trace.jsonl"
+          start <- getMonotonicTime
+          result <- snapshot "idle" (\r -> r {requestStopTimeout = 3, requestTraceFile = Just trace})
+          end <- getMonotonicTime
+          resultEnd result @?= EndTimeout 3
+          resultOutput result @?= "waiting\n"
+          -- About 5 s on a warm machine. The limit is higher, because a CI
+          -- runner may load the project slowly. It still catches a hang.
+          assertBool ("the snapshot took " ++ show (end - start) ++ " s") (end - start < 40)
+          -- hdb does not answer disconnect while the program runs.
+          sent <- sentDisconnect trace
+          assertBool "mistnet sent disconnect while the program ran" (not sent)
     , testCase "hdb is not found" $ do
         result <- snapshot "counter" (\r -> r {requestHdb = Just "/nonexistent/hdb"})
         resultEnd result @?= EndFailed "cannot find hdb at /nonexistent/hdb"

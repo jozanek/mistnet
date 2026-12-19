@@ -14,7 +14,8 @@ text output is in `Mistnet.Render`.
 | `Mistnet.Dap.Client` | The TCP connection, a reader thread, requests, events, output and the trace file. |
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
 | `Mistnet.Signals` | Stop hdb when SIGTERM or SIGINT stops mistnet. |
-| `Mistnet.Snapshot` | One snapshot session: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. Also the parts of a session (start hdb, set up, wait, inspect, resume, evaluate, replace breakpoints), which `Mistnet.Session` uses too. It turns three parts of hdb's answers at a stop into mistnet's own types (see "hdb's conventions in the core"). |
+| `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` starts hdb, loads the project and waits for the first stop. After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the number of stops, the paths of the files with breakpoints, and the output that it gave so far. It turns three parts of hdb's answers at a stop into mistnet's own types (see "hdb's conventions in the core"). |
+| `Mistnet.Snapshot` | One snapshot: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. It calls `stepRun` until the stop limit. |
 | `Mistnet.Session` | The debug session with state: one thread per session, its mailbox, and the idle time. |
 | `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. It imports no `Mistnet.Dap` module. |
 | `Mistnet.Options` | Check the input of both interfaces, and build the request. Also the breakpoint syntax. |
@@ -52,7 +53,9 @@ text output is in `Mistnet.Render`.
      level deep
    - `evaluate` of each expression in the top frame
 
-   Then `continue`, until the stop limit.
+   Then `continue`, until the stop limit. A `stopped` event without a
+   thread ID ends the run: mistnet needs the thread to look at the stop
+   and to go on.
 9. `disconnect`, with a wait of 2 seconds. After a stop timeout, skip it:
    the program still runs, and hdb cannot answer then. Also skip it when a
    step before 8 failed: the program did not start. hdb does not answer
@@ -80,13 +83,14 @@ the wait for the reply to `disconnect`.
 
 ## A session with state
 
-A session uses the same steps 1 to 8 as a snapshot, and then it waits for
-calls. Each session runs in a thread of its own (`Mistnet.Session`). That
-thread holds hdb, and its cleanup code stops hdb (step 10). The calls reach
-it through a mailbox, one at a time. There is one session at a time: a new
-start ends the open session first. To end a session from outside, mistnet
-throws an exception to its thread. This works in every state of the
-thread, also while hdb loads the project or the program runs.
+A session uses the same run as a snapshot (`Mistnet.Run`, steps 1 to 8),
+and then it waits for calls. Each session runs in a thread of its own
+(`Mistnet.Session`). That thread holds hdb, and its cleanup code stops hdb
+(step 10). The calls reach it through a mailbox, one at a time. There is
+one session at a time: a new start ends the open session first. To end a
+session from outside, mistnet throws an exception to its thread. This
+works in every state of the thread, also while hdb loads the project or
+the program runs.
 
 - **Step:** `continue`, `next` or `stepIn` with the thread of the last
   `stopped` event, then a wait as in step 8. After a stop timeout the
@@ -102,9 +106,10 @@ thread, also while hdb loads the project or the program runs.
 - **End:** on a call, after the idle time, when the program finishes or
   the session fails, at the end of stdin (`runMcpServer` ends the open
   session before it returns), and on SIGTERM or SIGINT (the session thread
-  is registered with `stopOnSignal`). An answer that ends the session goes
-  out after hdb has stopped. A later call says how the last session ended:
-  after the idle time, or with a failure and its text.
+  is registered with `stopOnSignal`). The end sends `disconnect` as in
+  step 9. An answer that ends the session goes out after hdb has stopped.
+  A later call says how the last session ended: after the idle time, or
+  with a failure and its text.
 - **Cancel:** an MCP client can cancel a call. The library then stops the
   thread of the call with an exception. A cancelled `session_start` ends
   its session, because no later call would use it. After another cancelled
@@ -153,7 +158,12 @@ CONDITION]`.
 
 - **Own DAP types.** mistnet does not depend on the `dap` package. It
   decodes only the messages and the fields that it uses.
-- **hdb's conventions in the core.** `Mistnet.Snapshot` turns three parts
+- **One run for the snapshot and the session.** The rules of a run are in
+  `Mistnet.Run` only: go on, evaluate and change the breakpoints only at a
+  stop, keep the paths of the files with breakpoints, and send no
+  `disconnect` while the program runs or when it did not start. So the
+  snapshot and the session follow the same rules.
+- **hdb's conventions in the core.** `Mistnet.Run` turns three parts
   of hdb's answers at a stop into its own types: the result of an
   expression (`Evaluation`), a local variable that the program has not
   evaluated yet (`Local` without a value), and the stack frames without
@@ -177,7 +187,7 @@ CONDITION]`.
 - **Relative paths.** The text shows paths inside the project folder
   relative to it, everywhere, also in the program output.
 - **The real project folder.** hdb names each module by a path that starts
-  with its real current folder. So `runSnapshot` takes the symbolic links
+  with its real current folder. So `withRun` takes the symbolic links
   and the `..` out of the path of the project folder. Without this, hdb
   verifies no breakpoint, for example with a project in `/tmp` on macOS.
 - **More paths for a breakpoint.** hdb 0.15.0.0 compares the path of a

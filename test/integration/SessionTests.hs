@@ -16,8 +16,8 @@ import Data.Text.Encoding qualified as TE
 import FailureTests (sentDisconnect)
 import McpTests (Server (..), callTool, handshake, send, toolCall)
 import Mistnet.Render (renderSessionReply)
+import Mistnet.Run
 import Mistnet.Session
-import Mistnet.Snapshot
 import SignalTests (agentPid, childPids, descendants, stillRunning, stopAndCheck, waitFor, withAgent)
 import System.Directory (makeAbsolute)
 import System.Exit (ExitCode (..))
@@ -60,24 +60,32 @@ sessionTests =
             ]
             `finally` closeSessions sessions
         pure (transcript calls)
-    , testCase "while the program runs, evaluation and breakpoints wait for a stop" $ do
-        root <- makeAbsolute "test/integration/programs/idle"
-        sessions <- newSessions 600
-        flip finally (closeSessions sessions) $ do
-          started <- startSession sessions (defaultRequest root "app/Main.hs") {requestStopTimeout = 3}
-          answerOf started @?= Just (Started [] (OutcomeRunning 3) "waiting\n")
-          evaluated <- evaluateInSession sessions ["1 + 1"]
-          answerOf evaluated @?= Just ProgramRuns
-          set <- setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 9]
-          answerOf set @?= Just ProgramRuns
-          stepped <- stepSession sessions ResumeContinue
-          answerOf stepped @?= Just (Moved (OutcomeRunning 3) "")
-          ended <- endSession sessions
-          answerOf ended @?= Just (EndedOnRequest "")
-          hdbs <- ownHdbs
-          hdbs @?= []
-          after <- stepSession sessions ResumeContinue
-          after @?= NoSession ExitEnded
+    , testCase "while the program runs, evaluation and breakpoints wait for a stop" $
+        withSystemTempDirectory "mistnet-test" $ \tmp -> do
+          let trace = tmp </> "trace.jsonl"
+          root <- makeAbsolute "test/integration/programs/idle"
+          sessions <- newSessions 600
+          flip finally (closeSessions sessions) $ do
+            started <-
+              startSession
+                sessions
+                (defaultRequest root "app/Main.hs") {requestStopTimeout = 3, requestTraceFile = Just trace}
+            answerOf started @?= Just (Started [] (OutcomeRunning 3) "waiting\n")
+            evaluated <- evaluateInSession sessions ["1 + 1"]
+            answerOf evaluated @?= Just ProgramRuns
+            set <- setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 9]
+            answerOf set @?= Just ProgramRuns
+            stepped <- stepSession sessions ResumeContinue
+            answerOf stepped @?= Just (Moved (OutcomeRunning 3) "")
+            ended <- endSession sessions
+            answerOf ended @?= Just (EndedOnRequest "")
+            hdbs <- ownHdbs
+            hdbs @?= []
+            -- hdb does not answer disconnect while the program runs.
+            sent <- sentDisconnect trace
+            assertBool "mistnet sent disconnect while the program ran" (not sent)
+            after <- stepSession sessions ResumeContinue
+            after @?= NoSession ExitEnded
     , testCase "a session ends after the idle time, and hdb stops" $ do
         sessions <- newSessions 2
         started <- startCounter sessions
@@ -110,6 +118,18 @@ sessionTests =
           -- The program did not start, so there is nothing to disconnect from.
           sent <- sentDisconnect trace
           assertBool "mistnet sent disconnect after a failed load" (not sent)
+    , testCase "a program that finishes before its first stop ends the session with disconnect" $
+        withSystemTempDirectory "mistnet-test" $ \tmp -> do
+          let trace = tmp </> "trace.jsonl"
+          root <- makeAbsolute "test/integration/programs/counter"
+          sessions <- newSessions 600
+          started <- startSession sessions (defaultRequest root "app/Main.hs") {requestTraceFile = Just trace}
+          case started of
+            Reply _ (Started [] (OutcomeEnd (EndFinished _)) _) -> pure ()
+            other -> assertFailure ("expected the end of the program, got " ++ show other)
+          -- The program finished, so hdb answers disconnect at once.
+          sent <- sentDisconnect trace
+          assertBool "mistnet sent no disconnect after the end of the program" sent
     , testCase "a session thread that fails says why" $
         withSystemTempDirectory "mistnet-test" $ \tmp -> do
           -- The file is not executable, so the start of hdb throws an
