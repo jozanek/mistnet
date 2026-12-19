@@ -29,8 +29,8 @@ renderSnapshot result =
     breakpointLines = breakpointSection (resultProjectRoot result) (resultBreakpoints result)
     stopLines = concat (zipWith renderStop [1 :: Int ..] (resultStops result))
     outputLines =
-      programOutputSection (null (resultStops result) && isFailure (resultEnd result)) (resultOutput result)
-    endLines = renderEnd (length (resultStops result)) (resultEnd result)
+      programOutputSection (null (resultStops result) && snapshotFailed (resultEnd result)) (resultOutput result)
+    endLines = snapshotEndLines (length (resultStops result)) (resultEnd result)
     noteLines = unevaluatedNote (resultStops result)
 
 -- | Paths inside the project folder become relative to it.
@@ -97,10 +97,10 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
                <> " s. It still runs, and the session is open."
                <> " Step to wait for a stop, or end the session."
            ]
-    outcomeLines (OutcomeEnd end) output = output ++ renderEnd 0 end ++ ["The session is over."]
+    outcomeLines (OutcomeEnd end) output = output ++ renderEnd end ++ ["The session is over."]
 
     -- The first answer shows the output as a snapshot does.
-    startOutput (OutcomeEnd end) = programOutputSection (isFailure end)
+    startOutput (OutcomeEnd end) = programOutputSection (runFailed end)
     startOutput _ = programOutputSection False
 
     -- Later answers show only new output.
@@ -209,14 +209,19 @@ valueText (expression, evaluation) =
     Typed value valueType -> expression <> " :: " <> valueType <> " = " <> value
     Untyped value -> expression <> ": " <> value
 
-renderEnd :: Int -> End -> [Text]
-renderEnd stops end = case end of
+-- | The end of a snapshot. The number counts its stops.
+snapshotEndLines :: Int -> SnapshotEnd -> [Text]
+snapshotEndLines stops = \case
+  RunEnded end -> renderEnd end
+  StopLimit ->
+    ["End: mistnet ended the session after " <> plural stops "stop" <> ". The program did not finish."]
+  StopTimeout seconds ->
+    ["End: the program did not stop or finish within " <> tshow seconds <> " s. mistnet ended the session."]
+
+renderEnd :: End -> [Text]
+renderEnd = \case
   EndFinished (Just code) -> ["End: the program finished with exit code " <> tshow code <> "."]
   EndFinished Nothing -> ["End: the program finished."]
-  EndStopLimit ->
-    ["End: mistnet ended the session after " <> plural stops "stop" <> ". The program did not finish."]
-  EndTimeout seconds ->
-    ["End: the program did not stop or finish within " <> tshow seconds <> " s. mistnet ended the session."]
   EndLoadFailed output -> "End: hdb could not load the project. Its output:" : map (indent "  ") (textLines output)
   EndFailed failure -> [failedLine (failureText failure)]
 

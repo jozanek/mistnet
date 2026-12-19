@@ -22,7 +22,7 @@ module Mistnet.Run.Types
   , Outcome (..)
   , Stop (..)
   , End (..)
-  , isFailure
+  , runFailed
   , Frame (..)
   , Local (..)
   , Evaluation (..)
@@ -181,13 +181,12 @@ data Evaluation
     Untyped Text
   deriving (Eq, Show)
 
+-- | How a run ended by itself: the program finished, or the run failed. A
+-- snapshot also ends a run at its stop limit or after a stop timeout
+-- ("Mistnet.Snapshot"), and a session on a call or after the idle time.
 data End
   = -- | The program finished, with its exit code if hdb sent one.
     EndFinished (Maybe Int)
-  | -- | mistnet ended the run after the last stop that was asked for.
-    EndStopLimit
-  | -- | No stop and no program end within the stop timeout.
-    EndTimeout Seconds
   | -- | hdb could not load the project. The text is hdb's output, or the
     -- output of the failed @cabal@ command.
     EndLoadFailed Text
@@ -195,10 +194,10 @@ data End
   deriving (Eq, Show)
 
 -- | mistnet could not load the project or run the program.
-isFailure :: End -> Bool
-isFailure (EndLoadFailed _) = True
-isFailure (EndFailed _) = True
-isFailure _ = False
+runFailed :: End -> Bool
+runFailed (EndFinished _) = False
+runFailed (EndLoadFailed _) = True
+runFailed (EndFailed _) = True
 
 -- | Why mistnet could not start or go on with a run, or could not get a
 -- part of a stop. A text in it comes from hdb, from an exception or from a

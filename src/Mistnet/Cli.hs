@@ -53,7 +53,7 @@ runSnapshotCommand options = do
     Right req -> do
       result <- runSnapshot req
       TIO.putStr (renderSnapshot result)
-      exitWith (if isFailure (resultEnd result) then ExitFailure 1 else ExitSuccess)
+      exitWith (if snapshotFailed (resultEnd result) then ExitFailure 1 else ExitSuccess)
 
 commandInfo :: ParserInfo Command
 commandInfo =
