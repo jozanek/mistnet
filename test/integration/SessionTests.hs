@@ -16,7 +16,7 @@ import Data.Text.Encoding qualified as TE
 import FailureTests (sentDisconnect)
 import McpTests (Server (..), callTool, handshake, send, toolCall)
 import Mistnet.Render (renderSessionReply)
-import Mistnet.Run
+import Mistnet.Run.Types
 import Mistnet.Session
 import SignalTests (agentPid, childPids, descendants, stillRunning, stopAndCheck, waitFor, withAgent)
 import System.Directory (makeAbsolute)

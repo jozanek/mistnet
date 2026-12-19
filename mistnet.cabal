@@ -45,6 +45,7 @@ library
                     Mistnet.Options
                     Mistnet.Render
                     Mistnet.Run
+                    Mistnet.Run.Types
                     Mistnet.Session
                     Mistnet.Signals
                     Mistnet.Snapshot

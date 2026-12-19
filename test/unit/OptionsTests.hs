@@ -6,7 +6,7 @@ import Data.Either (isLeft)
 import Data.Text qualified as T
 import Mistnet.Options
 import Mistnet.Render (renderBreakpointSpec)
-import Mistnet.Run
+import Mistnet.Run.Types
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)

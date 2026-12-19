@@ -14,7 +14,8 @@ module Mistnet.Render
 import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Mistnet.Run
+import Mistnet.Run (outsideProject)
+import Mistnet.Run.Types
 import Mistnet.Session
 import Mistnet.Snapshot
 import System.FilePath (addTrailingPathSeparator, isAbsolute)
