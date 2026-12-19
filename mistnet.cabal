@@ -86,6 +86,9 @@ test-suite unit
                     OptionsTests
                     PathTests
                     RenderTests
+                    ScriptedPeer
+                    ScriptedTests
+  ghc-options:      -threaded
   build-depends:    base,
                     mistnet,
                     aeson,
@@ -94,6 +97,7 @@ test-suite unit
                     directory,
                     filepath,
                     mcp-server,
+                    network,
                     tasty,
                     tasty-golden,
                     tasty-hunit,
