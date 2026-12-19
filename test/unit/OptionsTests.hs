@@ -7,6 +7,7 @@ import Data.Text qualified as T
 import Mistnet.Options
 import Mistnet.Render (renderBreakpointSpec)
 import Mistnet.Run.Types
+import Mistnet.Snapshot (SnapshotRequest (..))
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -43,30 +44,30 @@ optionsTests =
           ]
     , testCase "the default entry file is app/Main.hs" $
         withProject ["app/Main.hs", "Main.hs"] $ \root -> do
-          built <- buildRequest defaultOptions {optionsProject = Just root}
+          built <- buildRunRequest defaultOptions {optionsProject = Just root}
           fmap requestEntryFile built @?= Right "app/Main.hs"
     , testCase "without app/Main.hs, the default entry file is Main.hs" $
         withProject ["Main.hs"] $ \root -> do
-          built <- buildRequest defaultOptions {optionsProject = Just root}
+          built <- buildRunRequest defaultOptions {optionsProject = Just root}
           fmap requestEntryFile built @?= Right "Main.hs"
     , testCase "no entry file is an error" $
         withProject [] $ \root -> do
-          built <- buildRequest defaultOptions {optionsProject = Just root}
+          built <- buildRunRequest defaultOptions {optionsProject = Just root}
           assertBool (show (fmap requestEntryFile built)) (isLeft built)
     , testCase "a missing project folder is an error" $ do
-        built <- buildRequest defaultOptions {optionsProject = Just "/nonexistent/project"}
+        built <- buildRunRequest defaultOptions {optionsProject = Just "/nonexistent/project"}
         fmap requestEntryFile built @?= Left "the project folder does not exist: /nonexistent/project"
     , testCase "zero stops is an error" $
         withProject ["Main.hs"] $ \root -> do
-          built <- buildRequest defaultOptions {optionsProject = Just root, optionsStops = Just 0}
-          fmap requestMaxStops built @?= Left "the number of stops must be 1 or more"
+          built <- buildSnapshotRequest defaultOptions {optionsProject = Just root, optionsStops = Just 0}
+          fmap snapshotStopLimit built @?= Left "the number of stops must be 1 or more"
     , testCase "the defaults" $
         withProject ["Main.hs"] $ \root -> do
-          built <- buildRequest defaultOptions {optionsProject = Just root}
+          built <- buildSnapshotRequest defaultOptions {optionsProject = Just root}
           case built of
-            Right req -> do
+            Right (SnapshotRequest req stops) -> do
               requestProjectRoot req @?= root
-              requestMaxStops req @?= 1
+              stops @?= 1
               requestStopTimeout req @?= 60
               requestLoadTimeout req @?= 300
               requestExceptionStops req @?= NoExceptionStops

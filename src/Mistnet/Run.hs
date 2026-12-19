@@ -57,7 +57,7 @@ import System.IO.Temp (withSystemTempDirectory)
 -- | A run of the program under hdb. 'withRun' gives one. Use it from one
 -- thread only: its operations read and change its state in separate steps.
 data Run = Run
-  { runRequest :: SnapshotRequest
+  { runRequest :: RunRequest
   -- ^ The request, with the real path of the project folder.
   , runState :: IORef RunState
   }
@@ -94,7 +94,7 @@ runRoot = requestProjectRoot . runRequest
 -- outcome of the wait. When the start fails, the outcome is 'OutcomeEnd'.
 -- hdb stops when the action returns, also after an exception or a signal
 -- ('stopOnSignal').
-withRun :: SnapshotRequest -> (Run -> [BreakpointStatus] -> Outcome -> IO a) -> IO a
+withRun :: RunRequest -> (Run -> [BreakpointStatus] -> Outcome -> IO a) -> IO a
 withRun given action = stopOnSignal $ do
   -- hdb names each module by a path that starts with its real current
   -- folder, and it compares paths as text. So take the symbolic links and
@@ -122,7 +122,7 @@ withRun given action = stopOnSignal $ do
                   outcome <- waitForStop client (requestStopTimeout req) >>= settle run client
                   action run statuses outcome
 
-newRun :: SnapshotRequest -> Phase -> [FilePath] -> IO Run
+newRun :: RunRequest -> Phase -> [FilePath] -> IO Run
 newRun req phase paths = Run req <$> newIORef (RunState phase 0 0 paths)
 
 -- | Let the program go on from the stop, and wait for the next stop or the
@@ -252,7 +252,7 @@ isProgramOutput line = outputLineCategory line `elem` [Just "stdout", Just "stde
 -- after @launch@ waits until hdb has loaded the project. The result has the
 -- state of each breakpoint, and the paths of the files where hdb has
 -- breakpoints now.
-setUp :: Client -> SnapshotRequest -> IO (Either End ([BreakpointStatus], [FilePath]))
+setUp :: Client -> RunRequest -> IO (Either End ([BreakpointStatus], [FilePath]))
 setUp client req = runExceptT $ do
   _ <- dap setUpEnd (request client replyTimeout "initialize" initializeArguments)
   _ <- dap setUpEnd (request client loadTime "launch" (launchArguments req))
@@ -295,7 +295,7 @@ dap toEnd action = ExceptT (either (Left . toEnd) Right <$> action)
 -- of the file. The text of the path can differ: @app/Main.hs@ and its
 -- absolute path name the same file.
 setBreakpoints ::
-  (ClientError -> End) -> Client -> SnapshotRequest -> ExceptT End IO ([BreakpointStatus], [FilePath])
+  (ClientError -> End) -> Client -> RunRequest -> ExceptT End IO ([BreakpointStatus], [FilePath])
 setBreakpoints toEnd client req = do
   let root = requestProjectRoot req
       indexed = zip [0 :: Int ..] (requestBreakpoints req)
@@ -370,7 +370,7 @@ evaluateAtStop client thread expressions = do
 -- paths, and set the new ones. hdb does not answer while the program runs,
 -- so call this only at a stop.
 replaceBreakpoints ::
-  Client -> SnapshotRequest -> [FilePath] -> [BreakpointSpec] -> IO (Either End ([BreakpointStatus], [FilePath]))
+  Client -> RunRequest -> [FilePath] -> [BreakpointSpec] -> IO (Either End ([BreakpointStatus], [FilePath]))
 replaceBreakpoints client req oldPaths specs = runExceptT $ do
   forM_ oldPaths $ \path ->
     dap failure (request client replyTimeout "setBreakpoints" (setBreakpointsArguments path []))
@@ -408,7 +408,7 @@ waitForStop client seconds = do
 -- the expressions. Lazy variables stay unevaluated: mistnet never expands
 -- them, because an expansion that throws ends the hdb session (hdb issue
 -- #405). Values come from @evaluate@ only.
-inspectStop :: Client -> SnapshotRequest -> Int -> StoppedBody -> IO Stop
+inspectStop :: Client -> RunRequest -> Int -> StoppedBody -> IO Stop
 inspectStop client req thread body = do
   exception <-
     if stoppedReason body == "exception"
@@ -482,7 +482,7 @@ initializeArguments =
     , "supportsRunInTerminalRequest" .= False
     ]
 
-launchArguments :: SnapshotRequest -> Value
+launchArguments :: RunRequest -> Value
 launchArguments req =
   object
     [ "request" .= ("launch" :: Text)

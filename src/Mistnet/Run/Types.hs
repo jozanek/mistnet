@@ -4,8 +4,8 @@
 -- gives. Also the functions that turn hdb's answers at a stop into these
 -- types. Their comments give hdb's rules.
 module Mistnet.Run.Types
-  ( -- * Request
-    SnapshotRequest (..)
+  ( -- * What a run takes
+    RunRequest (..)
   , BreakpointSpec (..)
   , ExceptionStops (..)
   , Seconds
@@ -38,7 +38,9 @@ import Mistnet.Dap.Client (Seconds)
 import Mistnet.Dap.Message (ExceptionInfo (..))
 import Mistnet.Dap.Message qualified as Dap
 
-data SnapshotRequest = SnapshotRequest
+-- | What a run needs to start. A snapshot adds its stop limit
+-- ("Mistnet.Snapshot"). A session has no stop limit.
+data RunRequest = RunRequest
   { requestProjectRoot :: FilePath
   -- ^ The absolute path of the project folder.
   , requestEntryFile :: FilePath
@@ -48,8 +50,6 @@ data SnapshotRequest = SnapshotRequest
   , requestExceptionStops :: ExceptionStops
   , requestExpressions :: [Text]
   -- ^ mistnet evaluates them at each stop, in the top stack frame.
-  , requestMaxStops :: Int
-  -- ^ A snapshot ends after this many stops. A session does not use it.
   , requestLoadTimeout :: Seconds
   , requestStopTimeout :: Seconds
   , requestHdb :: Maybe FilePath
@@ -72,18 +72,16 @@ data BreakpointSpec = BreakpointSpec
 data ExceptionStops = NoExceptionStops | UncaughtExceptions | AllExceptions
   deriving (Eq, Show)
 
--- | A request with no breakpoints, one stop at most, and the default
--- timeouts.
-defaultRequest :: FilePath -> FilePath -> SnapshotRequest
+-- | A request with no breakpoints and the default timeouts.
+defaultRequest :: FilePath -> FilePath -> RunRequest
 defaultRequest root entry =
-  SnapshotRequest
+  RunRequest
     { requestProjectRoot = root
     , requestEntryFile = entry
     , requestArgs = []
     , requestBreakpoints = []
     , requestExceptionStops = NoExceptionStops
     , requestExpressions = []
-    , requestMaxStops = 1
     , requestLoadTimeout = 300
     , requestStopTimeout = 60
     , requestHdb = Nothing

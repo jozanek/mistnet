@@ -76,10 +76,10 @@ failureTests =
         assertBool ("hdb's record in:\n" ++ T.unpack text) (not ("CradleError" `T.isInfixOf` text))
     ]
 
-snapshot :: FilePath -> (SnapshotRequest -> SnapshotRequest) -> IO SnapshotResult
+snapshot :: FilePath -> (RunRequest -> RunRequest) -> IO SnapshotResult
 snapshot program change = do
   root <- makeAbsolute ("test/integration/programs" </> program)
-  runSnapshot (change (defaultRequest root "app/Main.hs"))
+  runSnapshot (defaultSnapshot (change (defaultRequest root "app/Main.hs")))
 
 -- | Did mistnet send a disconnect request? The file is a trace of the DAP
 -- messages (@requestTraceFile@). The trace must show the launch request,

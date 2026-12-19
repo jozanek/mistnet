@@ -45,7 +45,7 @@ main = do
 
 runSnapshotCommand :: Options -> IO ()
 runSnapshotCommand options = do
-  built <- buildRequest options
+  built <- buildSnapshotRequest options
   case built of
     Left problem -> do
       TIO.hPutStrLn stderr ("mistnet: " <> problem)
