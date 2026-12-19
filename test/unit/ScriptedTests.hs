@@ -142,6 +142,60 @@ scriptedTests =
           resultBreakpoints (scriptedResult scripted) @?= [BreakpointStatus (breakpointAt lib 5) (Verified (Just 5))]
           [argument "source" arguments >>= argument "path" | ("setBreakpoints", arguments) <- scriptedRequests scripted]
             @?= [Just lib, Just (root </> ".." </> "lib" </> "Lib.hs")]
+    , testCase "breakpoints of one file, written in three ways, go in one request" $
+        withProject $ \root -> do
+          let absolute = root </> "app" </> "Main.hs"
+              specs = [breakpointAt "app/Main.hs" 7, breakpointAt absolute 17, breakpointAt "app/../app/Main.hs" 9]
+              script =
+                startUp [on "setBreakpoints" [Respond (breakpointsAt [7, 17, 9])]] [Emit "terminated" Null]
+                  ++ [disconnected]
+          scripted <- runScripted root (\r -> r {requestBreakpoints = specs}) 1 script
+          scriptedReport scripted @?= []
+          resultBreakpoints (scriptedResult scripted)
+            @?= [ BreakpointStatus (breakpointAt "app/Main.hs" 7) (Verified (Just 7))
+                , BreakpointStatus (breakpointAt absolute 17) (Verified (Just 17))
+                , BreakpointStatus (breakpointAt "app/../app/Main.hs" 9) (Verified (Just 9))
+                ]
+          breakpointCounts (scriptedRequests scripted) @?= [Just 3]
+    , testCase "a breakpoint in a file outside the project folder that hdb never verifies gets a hint" $
+        withProject $ \root -> do
+          let lib = takeDirectory root </> "lib" </> "Lib.hs"
+              -- mistnet keeps the first reply: the second one has a message.
+              second = Respond (object ["breakpoints" .= [object ["verified" .= False, "message" .= String "other"]]])
+              script =
+                startUp [on "setBreakpoints" [breakpointReply False], on "setBreakpoints" [second]] [Emit "terminated" Null]
+                  ++ [disconnected]
+          scripted <- runScripted root (\r -> r {requestBreakpoints = [breakpointAt lib 5]}) 1 script
+          scriptedReport scripted @?= []
+          resultBreakpoints (scriptedResult scripted)
+            @?= [BreakpointStatus (breakpointAt lib 5) (CannotStop (Just TryCabalProjectPath))]
+    , testCase "a session removes the old breakpoints before it sets the new ones" $
+        withProject $ \root -> do
+          let main = root </> "app" </> "Main.hs"
+              script =
+                startUp [on "setBreakpoints" [breakpointReply True]] [stopped]
+                  ++ stopSteps root
+                  ++ [ on "setBreakpoints" [Respond (breakpointsAt [])]
+                     , on "setBreakpoints" [Respond (breakpointsAt [9])]
+                     , disconnected
+                     ]
+          withPeer script $ \peer -> do
+            sessions <- newSessionsWith (peerConnector peer) 600
+            flip finally (closeSessions sessions) $ do
+              started <- startSession sessions ((scriptedRequest root) {requestBreakpoints = [breakpointAt "app/Main.hs" 5]})
+              started
+                @?= Reply root (Started [BreakpointStatus (breakpointAt "app/Main.hs" 5) (Verified (Just 5))] (OutcomeStop 1 (firstStop root)) "")
+              set <- setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 9]
+              set @?= Reply root (BreakpointsSet [BreakpointStatus (breakpointAt "app/Main.hs" 9) (Verified (Just 9))])
+              _ <- endSession sessions
+              pure ()
+            peerReport peer >>= (@?= [])
+            requests <- peerRequests peer
+            -- The first request sets one breakpoint, the second removes it
+            -- from the same file, and the third sets the new one.
+            breakpointCounts requests @?= [Just 1, Just 0, Just 1]
+            [argument "source" arguments >>= argument "path" | ("setBreakpoints", arguments) <- requests]
+              @?= replicate 3 (Just main)
     , testCase "a session steps to the end of the program" $
         withProject $ \root -> do
           let script = atFirstStop root ++ [on "continue" [Respond Null, Emit "terminated" Null], disconnected]
@@ -199,6 +253,11 @@ breakpointReply :: Bool -> Action
 breakpointReply verified =
   Respond (object ["breakpoints" .= [object (("verified" .= verified) : ["line" .= int 5 | verified])]])
 
+-- | The body of the reply to a @setBreakpoints@ request: a verified
+-- breakpoint at each line.
+breakpointsAt :: [Int] -> Value
+breakpointsAt lines' = object ["breakpoints" .= [object ["verified" .= True, "line" .= int line] | line <- lines']]
+
 -- | A @stopped@ event of thread 1.
 stopped :: Action
 stopped = Emit "stopped" (object ["reason" .= String "breakpoint", "threadId" .= int 1])
@@ -240,6 +299,11 @@ int = Number . fromIntegral
 -- | One field of the arguments of a request.
 argument :: FromJSON a => Key -> Value -> Maybe a
 argument key = parseMaybe (withObject "arguments" (.: key))
+
+-- | The number of breakpoints in each @setBreakpoints@ request.
+breakpointCounts :: [(Text, Value)] -> [Maybe Int]
+breakpointCounts requests =
+  [length <$> (argument "breakpoints" arguments :: Maybe [Value]) | ("setBreakpoints", arguments) <- requests]
 
 -- | What a scripted run gave.
 data Scripted = Scripted
