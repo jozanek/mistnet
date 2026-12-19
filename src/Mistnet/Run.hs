@@ -52,6 +52,7 @@ import Mistnet.Dap.Message qualified as Dap
 import Mistnet.Hdb
 import Mistnet.Run.Types
 import Mistnet.Signals (stopOnSignal)
+import Network.Socket (PortNumber)
 import System.Directory (canonicalizePath)
 import System.FilePath (isAbsolute, joinPath, normalise, splitDirectories, takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -90,16 +91,15 @@ data Phase
 runRoot :: Run -> FilePath
 runRoot = requestProjectRoot . runRequest
 
--- | How a run gets its connected client. The connector calls the action
--- once, with the client, or with the failure when it cannot give one. When
--- the action returns, also after an exception, the connector cleans up: it
--- closes the client, and stops what it started. 'hdbConnector' is the real
--- one. A test can give a DAP peer of its own.
-type Connector = forall a. RunRequest -> (Either Failure Client -> IO a) -> IO a
+-- | Where a run connects to. The connector calls the action once, with the
+-- port of a DAP server on 127.0.0.1 and a check if the server still runs,
+-- or with the failure when there is no server. When the action returns,
+-- also after an exception, the connector stops what it started.
+-- 'hdbConnector' is the real one. A test can give a DAP peer of its own.
+type Connector = forall a. RunRequest -> (Either Failure (PortNumber, IO Bool) -> IO a) -> IO a
 
--- | Find hdb, start it in the project folder, and connect to it. hdb stops
--- when the action returns, also after an exception or a signal
--- ('stopOnSignal').
+-- | Find hdb, and start it in the project folder. hdb stops when the action
+-- returns, also after an exception or a signal ('stopOnSignal').
 hdbConnector :: Connector
 hdbConnector req action = stopOnSignal $ do
   found <- findHdb (requestHdb req)
@@ -107,17 +107,14 @@ hdbConnector req action = stopOnSignal $ do
     Nothing -> action (Left (NoHdb (requestHdb req)))
     Just hdb ->
       withSystemTempDirectory "mistnet" $ \tmp ->
-        bracket (startHdb hdb (requestProjectRoot req) (tmp </> "hdb.log")) stopHdb $ \p -> do
-          connected <- connectClient (requestTraceFile req) (hdbPort p) 30 (hdbRunning p)
-          case connected of
-            Left problem -> action (Left (NoConnection problem))
-            Right client -> action (Right client) `finally` closeClient client
+        bracket (startHdb hdb (requestProjectRoot req) (tmp </> "hdb.log")) stopHdb $ \p ->
+          action (Right (hdbPort p, hdbRunning p))
 
--- | Start a run: get a client from the connector, load the project, set
--- the breakpoints, and wait for the first stop. Then call the action with
--- the run, the state of each breakpoint, and the outcome of the wait. When
--- the start fails, the outcome is 'OutcomeEnd'. The connector cleans up
--- when the action returns.
+-- | Start a run: connect to the server of the connector, load the project,
+-- set the breakpoints, and wait for the first stop. Then call the action
+-- with the run, the state of each breakpoint, and the outcome of the wait.
+-- When the start fails, the outcome is 'OutcomeEnd'. When the action
+-- returns, the connection closes, and then the connector cleans up.
 withRun :: Connector -> RunRequest -> (Run -> [BreakpointStatus] -> Outcome -> IO a) -> IO a
 withRun connect given action = do
   -- hdb names each module by a path that starts with its real current
@@ -130,14 +127,18 @@ withRun connect given action = do
         action run [] (OutcomeEnd end)
   connect req $ \case
     Left failure -> notStarted Nothing (EndFailed failure)
-    Right client -> do
-      configured <- setUp client req
-      case configured of
-        Left end -> withHdbOutput client end >>= notStarted (Just client)
-        Right (statuses, paths) -> do
-          run <- newRun req (Running client) paths
-          outcome <- waitForStop client (requestStopTimeout req) >>= settle run client
-          action run statuses outcome
+    Right (port, stillRuns) -> do
+      connected <- connectClient (requestTraceFile req) port 30 stillRuns
+      case connected of
+        Left problem -> notStarted Nothing (EndFailed (NoConnection problem))
+        Right client -> flip finally (closeClient client) $ do
+          configured <- setUp client req
+          case configured of
+            Left end -> withHdbOutput client end >>= notStarted (Just client)
+            Right (statuses, paths) -> do
+              run <- newRun req (Running client) paths
+              outcome <- waitForStop client (requestStopTimeout req) >>= settle run client
+              action run statuses outcome
 
 newRun :: RunRequest -> Phase -> [FilePath] -> IO Run
 newRun req phase paths = Run req <$> newIORef (RunState phase 0 0 paths)
