@@ -230,6 +230,16 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
 - **Test programs.** The integration tests run real hdb on the small
   programs in `test/integration/programs/`. Their line numbers matter,
   because the golden files contain them.
+- **A scripted DAP peer.** Real hdb does not take some paths on request:
+  a connection that closes during a request, a `stopped` event without a
+  thread ID, or an `exited` event without a `terminated` event. So the unit
+  tests (`ScriptedTests`) run the core against a DAP peer in the test
+  process (`ScriptedPeer`) that answers from a script. A `Connector`
+  connects the run to the peer in place of hdb. The peer also reports each
+  request that the script does not expect, so a test can check that
+  mistnet sends no `disconnect` while the program runs. These tests need
+  no hdb. The integration tests stay, to check that hdb still behaves as
+  the scripts assume.
 - **No build-tool-depends.** The integration tests do not run the mistnet
   executable. With `build-tool-depends: mistnet:mistnet`, hdb cannot load
   this project: hie-bios loads all components in one multi-component
