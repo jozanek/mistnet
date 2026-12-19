@@ -1,7 +1,7 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | A debug run: start hdb, load the project, run the program to its
+-- | A debug run: connect to hdb, load the project, run the program to its
 -- stops, and look at each stop. The snapshot ("Mistnet.Snapshot") and the
 -- session ("Mistnet.Session") both use it, so the rules of a run are in
 -- one place:
@@ -18,6 +18,8 @@ module Mistnet.Run
   ( -- * A run
     Run
   , runRoot
+  , Connector
+  , hdbConnector
   , withRun
   , stepRun
   , evaluateInRun
@@ -88,14 +90,36 @@ data Phase
 runRoot :: Run -> FilePath
 runRoot = requestProjectRoot . runRequest
 
--- | Start a run: find hdb, start it in the project folder, connect to it,
--- load the project, set the breakpoints, and wait for the first stop. Then
--- call the action with the run, the state of each breakpoint, and the
--- outcome of the wait. When the start fails, the outcome is 'OutcomeEnd'.
--- hdb stops when the action returns, also after an exception or a signal
+-- | How a run gets its connected client. The connector calls the action
+-- once, with the client, or with the failure when it cannot give one. When
+-- the action returns, also after an exception, the connector cleans up: it
+-- closes the client, and stops what it started. 'hdbConnector' is the real
+-- one. A test can give a DAP peer of its own.
+type Connector = forall a. RunRequest -> (Either Failure Client -> IO a) -> IO a
+
+-- | Find hdb, start it in the project folder, and connect to it. hdb stops
+-- when the action returns, also after an exception or a signal
 -- ('stopOnSignal').
-withRun :: RunRequest -> (Run -> [BreakpointStatus] -> Outcome -> IO a) -> IO a
-withRun given action = stopOnSignal $ do
+hdbConnector :: Connector
+hdbConnector req action = stopOnSignal $ do
+  found <- findHdb (requestHdb req)
+  case found of
+    Nothing -> action (Left (NoHdb (requestHdb req)))
+    Just hdb ->
+      withSystemTempDirectory "mistnet" $ \tmp ->
+        bracket (startHdb hdb (requestProjectRoot req) (tmp </> "hdb.log")) stopHdb $ \p -> do
+          connected <- connectClient (requestTraceFile req) (hdbPort p) 30 (hdbRunning p)
+          case connected of
+            Left problem -> action (Left (NoConnection problem))
+            Right client -> action (Right client) `finally` closeClient client
+
+-- | Start a run: get a client from the connector, load the project, set
+-- the breakpoints, and wait for the first stop. Then call the action with
+-- the run, the state of each breakpoint, and the outcome of the wait. When
+-- the start fails, the outcome is 'OutcomeEnd'. The connector cleans up
+-- when the action returns.
+withRun :: Connector -> RunRequest -> (Run -> [BreakpointStatus] -> Outcome -> IO a) -> IO a
+withRun connect given action = do
   -- hdb names each module by a path that starts with its real current
   -- folder, and it compares paths as text. So take the symbolic links and
   -- the @..@ out of the project folder.
@@ -104,23 +128,16 @@ withRun given action = stopOnSignal $ do
       notStarted client end = do
         run <- newRun req (NotStarted client end) []
         action run [] (OutcomeEnd end)
-  found <- findHdb (requestHdb req)
-  case found of
-    Nothing -> notStarted Nothing (EndFailed (NoHdb (requestHdb req)))
-    Just hdb ->
-      withSystemTempDirectory "mistnet" $ \tmp ->
-        bracket (startHdb hdb root (tmp </> "hdb.log")) stopHdb $ \p -> do
-          connected <- connectClient (requestTraceFile req) (hdbPort p) 30 (hdbRunning p)
-          case connected of
-            Left problem -> notStarted Nothing (EndFailed (NoConnection problem))
-            Right client -> flip finally (closeClient client) $ do
-              configured <- setUp client req
-              case configured of
-                Left end -> withHdbOutput client end >>= notStarted (Just client)
-                Right (statuses, paths) -> do
-                  run <- newRun req (Running client) paths
-                  outcome <- waitForStop client (requestStopTimeout req) >>= settle run client
-                  action run statuses outcome
+  connect req $ \case
+    Left failure -> notStarted Nothing (EndFailed failure)
+    Right client -> do
+      configured <- setUp client req
+      case configured of
+        Left end -> withHdbOutput client end >>= notStarted (Just client)
+        Right (statuses, paths) -> do
+          run <- newRun req (Running client) paths
+          outcome <- waitForStop client (requestStopTimeout req) >>= settle run client
+          action run statuses outcome
 
 newRun :: RunRequest -> Phase -> [FilePath] -> IO Run
 newRun req phase paths = Run req <$> newIORef (RunState phase 0 0 paths)
@@ -177,8 +194,8 @@ newOutput run = do
       pure (T.drop shown output)
 
 -- | End the run: send @disconnect@ when hdb can answer it. Then give the
--- program output since the last 'newOutput'. hdb stops when 'withRun'
--- returns. Call this once, at the end.
+-- program output since the last 'newOutput'. The connector cleans up when
+-- 'withRun' returns. Call this once, at the end.
 finishRun :: Run -> IO Text
 finishRun run = do
   phaseOf run >>= \case

@@ -8,6 +8,7 @@ module Mistnet.Snapshot
   , SnapshotEnd (..)
   , snapshotFailed
   , runSnapshot
+  , runSnapshotWith
   ) where
 
 import Data.Text (Text)
@@ -55,7 +56,11 @@ snapshotFailed (StopTimeout _) = False
 -- | Run one snapshot: let the program go on from each stop, until the stop
 -- limit. hdb stops at the end, also after an exception or a signal.
 runSnapshot :: SnapshotRequest -> IO SnapshotResult
-runSnapshot req = withRun (snapshotRunRequest req) $ \run statuses first -> do
+runSnapshot = runSnapshotWith hdbConnector
+
+-- | 'runSnapshot' with another way to get the connected client.
+runSnapshotWith :: Connector -> SnapshotRequest -> IO SnapshotResult
+runSnapshotWith connector req = withRun connector (snapshotRunRequest req) $ \run statuses first -> do
   (stops, end) <- collect run [] first
   output <- finishRun run
   pure (SnapshotResult (runRoot run) statuses stops output end)
