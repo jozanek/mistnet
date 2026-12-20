@@ -80,8 +80,8 @@ commandInfo =
             ( info
                 (pure McpCommand)
                 ( progDesc
-                    "Run the MCP server on stdio. It has one tool, snapshot, with the options of the \
-                    \snapshot command. It uses hdb from PATH."
+                    "Run the MCP server on stdio. It has the tool snapshot and the tools of a debug \
+                    \session. It uses hdb from PATH."
                 )
             )
 

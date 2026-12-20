@@ -1,6 +1,13 @@
 # Changelog for mistnet
 
-## Unreleased
+## 0.3.0.0 (2026-12-20)
+
+It works with hdb 0.15.0.0 and GHC 9.14.1 only.
+
+The flags of the CLI and the arguments of the MCP tools are the same as
+before. The library modules changed, so code that imports them must change.
+`Mistnet.Run`, `Mistnet.Run.Types` and `Mistnet.Breakpoints` are new, and
+`Mistnet.Snapshot` now holds only the snapshot.
 
 - When one run has a relative and an absolute path to the same file,
   mistnet now keeps the breakpoints of both. Before, hdb kept the
@@ -43,6 +50,8 @@
 - A dead-code line in a package outside the project folder no longer gets
   the advice to try another path. With an absolute path, the text now says
   `hdb sent no answer for this breakpoint`, as with a path with `..`.
+- `mistnet mcp --help` now names the `snapshot` tool and the tools of a
+  debug session. Before, it said that the server has one tool.
 
 ## 0.2.0.0 (2026-12-16)
 

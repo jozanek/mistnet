@@ -47,7 +47,7 @@ runMcpServer = do
   runMcpServerStdio
     McpServerInfo
       { serverName = "mistnet"
-      , serverVersion = "0.2.0.0"
+      , serverVersion = "0.3.0.0"
       , serverInstructions =
           "Debug a Haskell program with hdb, the debugger for GHC: "
             <> "see the stack, the local variables and the values of expressions at a breakpoint or at an exception. "

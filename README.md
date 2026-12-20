@@ -5,7 +5,7 @@ mistnet lets an agent debug a Haskell program with
 debugger for GHC. It has two interfaces: a CLI and an MCP (Model Context
 Protocol) server. Both call the same core and print the same text.
 
-Status: proof of concept. Version 0.2.0.0 works with hdb 0.15.0.0 and
+Status: proof of concept. Version 0.3.0.0 works with hdb 0.15.0.0 and
 GHC 9.14.1 only. [`CHANGELOG.md`](CHANGELOG.md) lists the changes.
 
 ## What it does
@@ -84,7 +84,7 @@ the exception, and the session continues.
    is not on Hackage.
 
    ```
-   git clone --branch v0.2.0.0 https://github.com/jozanek/mistnet
+   git clone --branch v0.3.0.0 https://github.com/jozanek/mistnet
    cd mistnet
    cabal install exe:mistnet
    ```
