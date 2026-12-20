@@ -8,6 +8,7 @@ module ScriptedTests (scriptedTests) where
 import Control.Exception (finally)
 import Data.Aeson (FromJSON, Key, Value (..), object, withObject, (.:), (.=))
 import Data.Aeson.Types (parseMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Text (Text)
 import Mistnet.Run.Types
 import Mistnet.Session
@@ -142,12 +143,12 @@ scriptedTests =
           resultBreakpoints (scriptedResult scripted) @?= [BreakpointStatus (breakpointAt lib 5) (Verified (Just 5))]
           [argument "source" arguments >>= argument "path" | ("setBreakpoints", arguments) <- scriptedRequests scripted]
             @?= [Just lib, Just (root </> ".." </> "lib" </> "Lib.hs")]
-    , testCase "breakpoints of one file, written in three ways, go in one request" $
+    , testCase "breakpoints of one file, written in three ways, are set together" $
         withProject $ \root -> do
           let absolute = root </> "app" </> "Main.hs"
               specs = [breakpointAt "app/Main.hs" 7, breakpointAt absolute 17, breakpointAt "app/../app/Main.hs" 9]
               script =
-                startUp [on "setBreakpoints" [Respond (breakpointsAt [7, 17, 9])]] [Emit "terminated" Null]
+                startUp (setting [[Just 7], [Just 17], [Just 9]]) [Emit "terminated" Null]
                   ++ [disconnected]
           scripted <- runScripted root (\r -> r {requestBreakpoints = specs}) 1 script
           scriptedReport scripted @?= []
@@ -156,7 +157,9 @@ scriptedTests =
                 , BreakpointStatus (breakpointAt absolute 17) (Verified (Just 17))
                 , BreakpointStatus (breakpointAt "app/../app/Main.hs" 9) (Verified (Just 9))
                 ]
-          breakpointCounts (scriptedRequests scripted) @?= [Just 3]
+          -- Each breakpoint alone, and then all of them, with one path.
+          setRequests (scriptedRequests scripted)
+            @?= [(Just absolute, lines') | lines' <- [[7], [17], [9], [7, 17, 9]]]
     , testCase "a breakpoint in a file outside the project folder that hdb never verifies gets a hint" $
         withProject $ \root -> do
           let lib = takeDirectory root </> "lib" </> "Lib.hs"
@@ -169,6 +172,56 @@ scriptedTests =
           scriptedReport scripted @?= []
           resultBreakpoints (scriptedResult scripted)
             @?= [BreakpointStatus (breakpointAt lib 5) (CannotStop (Just TryCabalProjectPath))]
+    , testCase "no path of a file gets a hint when hdb verified a breakpoint of the file" $
+        withProject $ \root -> do
+          let lib = takeDirectory root </> "lib" </> "Lib.hs"
+          answers <-
+            answersOf root [(breakpointAt lib 4, [Just 4]), (breakpointAt "../lib/Lib.hs" 2, [Nothing])]
+          answers @?= [Verified (Just 4), CannotStop Nothing]
+    , testCase "an answer with a message from hdb, or without a reply, gets no hint" $
+        withProject $ \root -> do
+          let lib = takeDirectory root </> "lib" </> "Lib.hs"
+              answerFor reply = do
+                -- The same reply for both paths of the file.
+                let script = startUp (replicate 2 (on "setBreakpoints" [Respond reply])) [Emit "terminated" Null] ++ [disconnected]
+                scripted <- runScripted root (\r -> r {requestBreakpoints = [breakpointAt lib 5]}) 1 script
+                scriptedReport scripted @?= []
+                pure (map statusAnswer (resultBreakpoints (scriptedResult scripted)))
+          withMessage <- answerFor (object ["breakpoints" .= [object ["verified" .= False, "message" .= String "no code"]]])
+          withMessage @?= [NotVerified "no code"]
+          withoutReply <- answerFor (breakpointsReply [])
+          withoutReply @?= [NoAnswer]
+    , testGroup
+        "each breakpoint gets the answer from its own replies"
+        [ testCase name $
+            withProject $ \root -> do
+              answers <- answersOf root [(spec, replies) | (spec, replies, _) <- breakpoints]
+              answers @?= [answer | (_, _, answer) <- breakpoints]
+        | (name, breakpoints) <-
+            [
+              ( "a line with three places to stop"
+              ,
+                [ (inMain 12, [Just 12, Just 12, Just 12], Verified (Just 12))
+                , (inMain 5, [Just 5], Verified (Just 5))
+                ]
+              )
+            ,
+              ( "a line with dead code and a line without code"
+              , [(inMain 11, [], NoAnswer), (inMain 40, [Nothing], CannotStop Nothing)]
+              )
+            ,
+              ( "two lines with one start line, the first with dead code"
+              , [(inMain 9, [], NoAnswer), (inMain 10, [Just 9], Verified (Just 9))]
+              )
+            ,
+              ( "a skip together with a condition, and the same line without them"
+              ,
+                [ ((inMain 12) {breakpointSkip = Just 1, breakpointCondition = Just "x"}, [Nothing], SkipWithCondition)
+                , (inMain 12, [Just 12], Verified (Just 12))
+                ]
+              )
+            ]
+        ]
     , testCase "a session removes the old breakpoints before it sets the new ones" $
         withProject $ \root -> do
           let main = root </> "app" </> "Main.hs"
@@ -176,8 +229,8 @@ scriptedTests =
               script =
                 startUp [on "setBreakpoints" [breakpointReply True]] [stopped]
                   ++ stopSteps root
-                  ++ [ on "setBreakpoints" [Respond (breakpointsAt [])]
-                     , on "setBreakpoints" [Respond (breakpointsAt [9])]
+                  ++ [ on "setBreakpoints" [Respond (breakpointsReply [])]
+                     , on "setBreakpoints" [Respond (breakpointsReply [Just 9])]
                      , disconnected
                      ]
           withPeer script $ \peer -> do
@@ -195,9 +248,7 @@ scriptedTests =
             -- The first request sets one breakpoint, the second removes it,
             -- and the third sets the new one in another file. In the same
             -- file, the new request alone would replace the old breakpoint.
-            breakpointCounts requests @?= [Just 1, Just 0, Just 1]
-            [argument "source" arguments >>= argument "path" | ("setBreakpoints", arguments) <- requests]
-              @?= [Just main, Just main, Just lib]
+            setRequests requests @?= [(Just main, [5]), (Just main, []), (Just lib, [9])]
     , testCase "a session steps to the end of the program" $
         withProject $ \root -> do
           let script = atFirstStop root ++ [on "continue" [Respond Null, Emit "terminated" Null], disconnected]
@@ -252,13 +303,28 @@ disconnected = on "disconnect" [Respond Null]
 -- | The reply to a @setBreakpoints@ request with one breakpoint. A breakpoint
 -- that is verified is at line 5.
 breakpointReply :: Bool -> Action
-breakpointReply verified =
-  Respond (object ["breakpoints" .= [object (("verified" .= verified) : ["line" .= int 5 | verified])]])
+breakpointReply verified = Respond (breakpointsReply [if verified then Just 5 else Nothing])
 
--- | The body of the reply to a @setBreakpoints@ request: a verified
--- breakpoint at each line.
-breakpointsAt :: [Int] -> Value
-breakpointsAt lines' = object ["breakpoints" .= [object ["verified" .= True, "line" .= int line] | line <- lines']]
+-- | The body of the reply to a @setBreakpoints@ request, with one reply for
+-- each element: a verified breakpoint at the line, or, for 'Nothing', a
+-- breakpoint that is not verified.
+breakpointsReply :: [Maybe Int] -> Value
+breakpointsReply replies = object ["breakpoints" .= map reply replies]
+  where
+    reply = maybe (object ["verified" .= False]) (\line -> object ["verified" .= True, "line" .= int line])
+
+-- | The requests that set the breakpoints of one file, when hdb knows its
+-- first path or verifies none. Each element has the replies for one
+-- breakpoint. The requests are: each breakpoint alone, and then all of them,
+-- when there are several and hdb verified one.
+setting :: [[Maybe Int]] -> [Step]
+setting replies = [on "setBreakpoints" [Respond (breakpointsReply some)] | some <- replies ++ together]
+  where
+    together = [concat replies | length replies > 1, any (any isJust) replies]
+
+-- | A breakpoint in @app/Main.hs@.
+inMain :: Int -> BreakpointSpec
+inMain = breakpointAt "app/Main.hs"
 
 -- | A @stopped@ event of thread 1.
 stopped :: Action
@@ -302,10 +368,12 @@ int = Number . fromIntegral
 argument :: FromJSON a => Key -> Value -> Maybe a
 argument key = parseMaybe (withObject "arguments" (.: key))
 
--- | The number of breakpoints in each @setBreakpoints@ request.
-breakpointCounts :: [(Text, Value)] -> [Maybe Int]
-breakpointCounts requests =
-  [length <$> (argument "breakpoints" arguments :: Maybe [Value]) | ("setBreakpoints", arguments) <- requests]
+-- | The path and the lines of each @setBreakpoints@ request.
+setRequests :: [(Text, Value)] -> [(Maybe FilePath, [Int])]
+setRequests requests =
+  [ (argument "source" arguments >>= argument "path", mapMaybe (argument "line") (fromMaybe [] (argument "breakpoints" arguments)))
+  | ("setBreakpoints", arguments) <- requests
+  ]
 
 -- | What a scripted run gave.
 data Scripted = Scripted
@@ -329,6 +397,15 @@ runScripted root change limit script =
   withPeer script $ \peer -> do
     result <- runSnapshotWith (peerConnector peer) (SnapshotRequest (change (scriptedRequest root)) limit)
     Scripted result <$> peerRequests peer <*> peerReport peer
+
+-- | The answers for breakpoints of one file. Each breakpoint comes with the
+-- replies of hdb to a request with only this breakpoint.
+answersOf :: FilePath -> [(BreakpointSpec, [Maybe Int])] -> IO [BreakpointAnswer]
+answersOf root breakpoints = do
+  let script = startUp (setting (map snd breakpoints)) [Emit "terminated" Null] ++ [disconnected]
+  scripted <- runScripted root (\r -> r {requestBreakpoints = map fst breakpoints}) 1 script
+  scriptedReport scripted @?= []
+  pure (map statusAnswer (resultBreakpoints (scriptedResult scripted)))
 
 -- | A project folder with the files of the tests, and a folder @lib@ next to
 -- it. The action gets the real path of the project folder.

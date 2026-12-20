@@ -48,7 +48,8 @@ Note: _ is a value that the program has not evaluated yet. Ask for an expression
 ```
 
 - A breakpoint has the form `FILE:LINE [skip N] [if CONDITION]`. FILE is
-  relative to the project folder, or an absolute path.
+  relative to the project folder, or an absolute path. Use `skip` or `if`,
+  not both: hdb 0.15.0.0 does not support them together.
 - `--break-on-error` stops at an uncaught exception. `--break-on-exception`
   stops at every exception.
 - `mistnet snapshot --help` lists all flags.

@@ -14,7 +14,7 @@ text output is in `Mistnet.Render`.
 | `Mistnet.Dap.Client` | The TCP connection, a reader thread, requests, events, output and the trace file. Its errors are values: `ClientError` and `ConnectError`. |
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
 | `Mistnet.Signals` | Stop hdb when SIGTERM or SIGINT stops mistnet. |
-| `Mistnet.Breakpoints` | The breakpoints of a run: the syntax `FILE:LINE [skip N] [if CONDITION]` (`parseBreakpointSpec`, `renderBreakpointSpec`), the paths of a file, the grouping of the breakpoints by real path, the `setBreakpoints` requests (`replaceBreakpoints`), and the files where hdb has breakpoints (`BreakpointFiles`). A breakpoint that hdb does not verify, in a file outside the project folder, gets a `PathHint`, and `Mistnet.Render` writes its sentence. When hdb compares real paths (hdb pull request #424), the extra requests can go from this module alone. The hint can go too, but its type is in `Mistnet.Run.Types` and its sentence is in `Mistnet.Render`. |
+| `Mistnet.Breakpoints` | The breakpoints of a run: the syntax `FILE:LINE [skip N] [if CONDITION]` (`parseBreakpointSpec`, `renderBreakpointSpec`), the paths of a file, the grouping of the breakpoints by real path, the `setBreakpoints` requests (`replaceBreakpoints`), and the files where hdb has breakpoints (`BreakpointFiles`). When hdb verifies no breakpoint of a file outside the project folder, its breakpoints get a `PathHint`, and `Mistnet.Render` writes its sentence. When hdb compares real paths (hdb pull request #424), the extra requests can go from this module alone. The hint can go too, but its type is in `Mistnet.Run.Types` and its sentence is in `Mistnet.Render`. |
 | `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` connects to the DAP server of a `Connector`, loads the project and waits for the first stop. `hdbConnector` is the real connector (steps 1, 2 and 10 below). After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the number of stops, the files with breakpoints, and the output that it gave so far. |
 | `Mistnet.Run.Types` | The types of a run: what it takes (`RunRequest`), what it gives, and how it fails (`Failure`). Also the functions that turn three parts of hdb's answers at a stop into these types (see "hdb's conventions in the core"). |
 | `Mistnet.Snapshot` | One snapshot: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. A `SnapshotRequest` is a `RunRequest` and the stop limit. `runSnapshot` calls `stepRun` until the stop limit. A `SnapshotEnd` is the end of the run, the stop limit, or a stop timeout. A run gives an `End` only when the program finished or the run failed. |
@@ -38,15 +38,17 @@ text output is in `Mistnet.Render`.
 5. `setExceptionBreakpoints` with `break-on-error`, `break-on-exception`
    or no filter. hdb answers only when it has loaded the project, so this
    request gets the load timeout.
-6. `setBreakpoints`, one request for each file. A request replaces all
-   breakpoints of its source, so mistnet groups the breakpoints by the real
-   path of the file. A relative and an absolute path to one file go in the
-   same request. A condition is the DAP `condition`. "Skip N hits" is the
-   DAP `hitCondition` "N". mistnet sends the path as the user wrote it. If
-   hdb verifies no breakpoint of the file, mistnet sends the request again
-   with other forms of the paths of the group. An absolute path has more
-   forms than a relative path (see "More paths for a breakpoint"). All of
-   this is in `Mistnet.Breakpoints`.
+6. `setBreakpoints`, for each file. A request replaces all breakpoints of
+   its source, so mistnet groups the breakpoints by the real path of the
+   file. A relative and an absolute path to one file are in the same group.
+   mistnet sends each breakpoint of the group alone, and then all of them
+   in one request (see "One answer for each breakpoint"). A group with one
+   breakpoint needs one request. A condition is the DAP `condition`. "Skip
+   N hits" is the DAP `hitCondition` "N". mistnet sends the path as the
+   user wrote it. If hdb verifies no breakpoint of the file, mistnet tries
+   other forms of the paths of the group. An absolute path has more forms
+   than a relative path (see "More paths for a breakpoint"). All of this is
+   in `Mistnet.Breakpoints`.
 7. `configurationDone`.
 8. Wait for `stopped`, `exited` or `terminated` within the stop timeout.
    Other events do not extend it. At each stop:
@@ -224,6 +226,28 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
   `PathHint`, and the text says that hdb may know the file by another
   path. hdb pull request #424 compares the real paths. When mistnet needs
   an hdb release with this change, the extra requests and the hint can go.
+- **One answer for each breakpoint.** DAP asks for one reply for each
+  breakpoint of a `setBreakpoints` request, in the same order. hdb 0.15.0.0
+  sends one verified reply for each place where it can stop: several for
+  some `where` bindings, and none for dead code. The list has no link from a
+  reply to its breakpoint. So mistnet sends each breakpoint of a file alone:
+  all replies to this request are for this breakpoint. Each request replaces
+  the one before, so the last request has all breakpoints of the file.
+  mistnet sends it only when hdb verified a breakpoint.
+  The line in a reply is the line where the expression starts. For a line
+  inside an expression over several lines, this is an earlier line.
+  Another way is to ask `breakpointLocations` for each breakpoint, and to
+  cut the list of one request into groups. It needs rules about the
+  replies of hdb, and it can give dead code the answer of another
+  expression on the same line.
+  When hdb sends one reply for each breakpoint, one request for each file
+  is enough again. The integration tests with the program `bindings` check
+  the answers. They can pass with such a release too, so look at the
+  replies in a trace file when you move to a new hdb release.
+- **Skip together with a condition.** hdb 0.15.0.0 ignores a breakpoint with
+  a hit count and a condition, at each line, and does not say why. The
+  answer is `SkipWithCondition`, and the text gives the reason. The golden
+  file `bindings-skip-and-condition` fails when hdb supports both.
 - **Signals.** On SIGTERM, a GHC program ends at once, and no cleanup code
   runs. On SIGINT, GHC throws `UserInterrupt` to the main thread only, but
   the MCP server runs each tool call in its own thread. In both cases hdb

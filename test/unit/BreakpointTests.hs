@@ -63,21 +63,9 @@ breakpointTests =
         outsideProject "/w/proj" "/w/proj/src/A.hs" @?= False
         outsideProject "/w/proj" "../lib/src/Lib.hs" @?= True
         outsideProject "/w/proj" "/w/project2/A.hs" @?= True
-    , testCase "a breakpoint that is not verified, in a file outside the project folder, gets a hint" $ do
-        answersFor [unverified "app/Main.hs" 2] @?= [CannotStop Nothing]
-        answersFor [unverified "../lib/src/Lib.hs" 2] @?= [CannotStop (Just TryAbsolutePath)]
-        answersFor [unverified "/work/lib/src/Lib.hs" 2] @?= [CannotStop (Just TryCabalProjectPath)]
-    , testCase "a breakpoint that is not verified gets no hint when hdb verified another one in the same file" $ do
-        let lib = "/work/lib/src/Lib.hs"
-        answersFor [verified lib 4, unverified lib 2] @?= [Verified (Just 4), CannotStop Nothing]
-        answersFor [verified lib 4, unverified "/work/lib/src/Other.hs" 2]
-          @?= [Verified (Just 4), CannotStop (Just TryCabalProjectPath)]
-    , testCase "an answer with a message from hdb, or without a reply, gets no hint" $ do
-        let lib = "/work/lib/src/Lib.hs"
-        answersFor [BreakpointStatus (breakpointAt lib 2) (NotVerified "no code")] @?= [NotVerified "no code"]
-        answersFor [BreakpointStatus (breakpointAt lib 2) NoAnswer] @?= [NoAnswer]
+    , testCase "only a file outside the project folder has a hint" $ do
+        pathHint "/w/proj" "src/A.hs" @?= Nothing
+        pathHint "/w/proj" "/w/proj/src/A.hs" @?= Nothing
+        pathHint "/w/proj" "../lib/src/Lib.hs" @?= Just TryAbsolutePath
+        pathHint "/w/proj" "/w/lib/src/Lib.hs" @?= Just TryCabalProjectPath
     ]
-  where
-    verified file line = BreakpointStatus (breakpointAt file line) (Verified (Just line))
-    unverified file line = BreakpointStatus (breakpointAt file line) (CannotStop Nothing)
-    answersFor = map statusAnswer . withPathHints "/work/demo"

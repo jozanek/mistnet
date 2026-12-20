@@ -20,6 +20,7 @@ Run it in the project folder, the folder with the `.cabal` file:
   - FILE is relative to the project folder, or an absolute path.
   - `skip N` skips the first N hits.
   - CONDITION is a Haskell expression. The program stops only when it is True.
+  - Use `skip` or `if`, not both: hdb does not support them together.
   - Repeat `--break` for more breakpoints.
 - `--break-on-error`: stop where the program throws an uncaught exception.
 - `--break-on-exception`: stop at every exception.

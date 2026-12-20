@@ -6,13 +6,16 @@
 -- * The syntax is @FILE:LINE [skip N] [if CONDITION]@. 'parseBreakpointSpec'
 --   and 'renderBreakpointSpec' read and write it.
 -- * A @setBreakpoints@ request replaces all breakpoints of its source. So
---   the breakpoints go in one request for each file, grouped by the real
---   path of the file. The text of the path can differ: @app/Main.hs@ and its
---   absolute path name the same file.
+--   mistnet groups the breakpoints by the real path of the file, and the
+--   last request for a file has all of them. The text of the path can
+--   differ: @app/Main.hs@ and its absolute path name the same file.
+-- * hdb sends no reply, one or several for one breakpoint, and a reply has
+--   no link to its breakpoint. So mistnet first sends each breakpoint of a
+--   file alone: all replies to this request are for this breakpoint.
 -- * hdb compares paths as text (hdb issue #422). So mistnet tries each form
 --   of the path of a file until hdb verifies a breakpoint ('breakpointPaths').
 --   When hdb verifies none, a breakpoint in a file outside the project folder
---   gets a 'PathHint'.
+--   gets a hint ('pathHint').
 -- * The files where hdb has breakpoints are a value ('BreakpointFiles'). A
 --   later call removes the breakpoints of these files.
 module Mistnet.Breakpoints
@@ -24,22 +27,22 @@ module Mistnet.Breakpoints
   , BreakpointFiles
   , noBreakpointFiles
   , replaceBreakpoints
-  , withPathHints
 
     -- * Paths
   , outsideProject
   , breakpointPaths
   , pathThroughProject
+  , pathHint
   ) where
 
-import Control.Monad (forM, forM_)
+import Control.Monad (forM, forM_, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
 import Data.Aeson (Value, object, (.=))
 import Data.Char (isDigit, isSpace)
 import Data.List (nub, sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, mapMaybe, maybeToList)
+import Data.Maybe (isJust, mapMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Mistnet.Dap.Client (Client, replyTimeout, request)
@@ -66,7 +69,7 @@ parseBreakpointSpec text = do
           <> text
           <> "\": "
           <> why
-          <> ". Use FILE:LINE [skip N] [if CONDITION], for example src/Main.hs:12 skip 2 if n > 3"
+          <> ". Use FILE:LINE [skip N] [if CONDITION], for example src/Main.hs:12 skip 2 or src/Main.hs:12 if n > 3"
     parseLocation location =
       case T.breakOnEnd ":" location of
         (prefix, digits)
@@ -126,11 +129,13 @@ replaceBreakpoints toEnd client root (BreakpointFiles old) specs = runExceptT $ 
   forM_ old $ \path ->
     withExceptT toEnd (ExceptT (request client replyTimeout "setBreakpoints" (setBreakpointsArguments path [])))
   (statuses, files) <- setAll toEnd client root specs
-  pure (withPathHints root statuses, BreakpointFiles files)
+  pure (statuses, BreakpointFiles files)
 
--- | Set the breakpoints, one request for each file. The result has the
--- state of each spec, and the paths of the files where hdb has breakpoints
--- now.
+-- | Set the breakpoints. For each file: one request for each breakpoint
+-- alone, to get its replies, and then one request with all of them, because
+-- each request replaces the one before. One breakpoint needs one request. The
+-- result has the state of each spec, and the paths of the files where hdb has
+-- breakpoints now.
 setAll ::
   (ClientError -> End) -> Client -> FilePath -> [BreakpointSpec] -> ExceptT End IO ([BreakpointStatus], [FilePath])
 setAll toEnd client root specs = do
@@ -139,55 +144,58 @@ setAll toEnd client root specs = do
     pure (real, [(i, spec)])
   let byFile = Map.elems (Map.fromListWith (flip (++)) keyed)
   answers <- forM byFile $ \entries -> do
-    let send path = do
-          body <-
-            withExceptT toEnd
-              $ ExceptT
-              $ request client replyTimeout "setBreakpoints"
-              $ setBreakpointsArguments path (map snd entries)
-          either
-            (throwE . EndFailed . UnreadableReply "setBreakpoints" . T.pack)
-            pure
-            (fieldOf "breakpoints" body)
-    paths <- liftIO (nub . concat <$> mapM (breakpointPaths root . breakpointFile . snd) entries)
-    (replies, used) <- firstVerified send Nothing paths
-    pure (zipWith status entries (map Just replies ++ repeat Nothing), used)
+    let fileSpecs = map snd entries
+    paths <- liftIO (nub . concat <$> mapM (breakpointPaths root . breakpointFile) fileSpecs)
+    (replies, used) <- firstVerified (\path -> forM fileSpecs (\spec -> send path [spec])) paths
+    forM_ used $ \path ->
+      when (length fileSpecs > 1) (void (send path fileSpecs))
+    let
+      -- When hdb verified a breakpoint of the file, it knows the file.
+      hint spec
+        | isJust used = Nothing
+        | otherwise = pathHint root (breakpointFile spec)
+      status (i, spec) own = (i, BreakpointStatus spec (answerOf (hint spec) spec own))
+    pure (zipWith status entries replies, used)
   pure (map snd (sortOn fst (concatMap fst answers)), mapMaybe snd answers)
   where
+    send :: FilePath -> [BreakpointSpec] -> ExceptT End IO [BreakpointResult]
+    send path some = do
+      body <-
+        withExceptT toEnd
+          $ ExceptT
+          $ request client replyTimeout "setBreakpoints"
+          $ setBreakpointsArguments path some
+      either
+        (throwE . EndFailed . UnreadableReply "setBreakpoints" . T.pack)
+        pure
+        (fieldOf "breakpoints" body)
     -- hdb compares paths as text (hdb issue #422). So try each form of the
-    -- path until hdb verifies a breakpoint. Without one, keep the first
-    -- answer.
-    firstVerified _ kept [] = pure (fromMaybe [] kept, Nothing)
-    firstVerified send kept (path : rest) = do
-      replies <- send path
-      if any breakpointResultVerified replies
+    -- path until hdb verifies a breakpoint. Without one, keep the replies for
+    -- the first form.
+    firstVerified _ [] = pure ([], Nothing)
+    firstVerified try (path : rest) = do
+      replies <- try path
+      if any (any breakpointResultVerified) replies
         then pure (replies, Just path)
-        else firstVerified send (Just (fromMaybe replies kept)) rest
-    status (i, spec) (Just reply) = (i, BreakpointStatus spec (answer reply))
-    status (i, spec) Nothing = (i, BreakpointStatus spec NoAnswer)
-    answer (BreakpointResult True line _) = Verified line
-    answer (BreakpointResult False _ (Just message)) = NotVerified message
-    answer (BreakpointResult False _ Nothing) = CannotStop Nothing
+        else do
+          (later, used) <- firstVerified try rest
+          pure (if isJust used then later else replies, used)
 
--- | Add the hint to each breakpoint that hdb did not verify, and gave no
--- message for, in a file outside the project folder. hdb gives the same
--- answer for a line without code and for a file that it knows by another
--- path (hdb issue #422). If hdb verified another breakpoint in the same
--- file, it knows the file, so the line has no code, and there is no hint.
-withPathHints :: FilePath -> [BreakpointStatus] -> [BreakpointStatus]
-withPathHints root statuses = map hint statuses
-  where
-    hint status = case statusAnswer status of
-      CannotStop Nothing
-        | outsideProject root file && not (fileIsKnown file) ->
-            status {statusAnswer = CannotStop (Just (form file))}
-        where
-          file = breakpointFile (statusSpec status)
-      _ -> status
-    fileIsKnown file = any (\other -> statusVerified other && breakpointFile (statusSpec other) == file) statuses
-    form file
-      | isAbsolute file = TryCabalProjectPath
-      | otherwise = TryAbsolutePath
+-- | The answer for a breakpoint, from the replies to a request with only this
+-- breakpoint. hdb 0.15.0.0 sends a verified reply for each place where it can
+-- stop: several for some @where@ bindings, and none for dead code. The line in
+-- it is the start of the expression, which can be before the line of the
+-- breakpoint. A line without code gets one reply that is not verified. A
+-- breakpoint with a skip and a condition gets the same reply for each line:
+-- hdb does not support this combination.
+answerOf :: Maybe PathHint -> BreakpointSpec -> [BreakpointResult] -> BreakpointAnswer
+answerOf _ _ [] = NoAnswer
+answerOf hint spec (reply : _) = case reply of
+  BreakpointResult True line _ -> Verified line
+  BreakpointResult False _ (Just message) -> NotVerified message
+  BreakpointResult False _ Nothing
+    | isJust (breakpointSkip spec) && isJust (breakpointCondition spec) -> SkipWithCondition
+    | otherwise -> CannotStop hint
 
 setBreakpointsArguments :: FilePath -> [BreakpointSpec] -> Value
 setBreakpointsArguments path specs =
@@ -236,6 +244,15 @@ pathThroughProject root file
     common = length (takeWhile id (zipWith (==) rootParts fileParts))
     rootRest = drop common rootParts
     fileRest = drop common fileParts
+
+-- | What to try for a file outside the project folder, when hdb verified no
+-- breakpoint in it. hdb gives the same answer for a line without code and for
+-- a file that it knows by another path (hdb issue #422).
+pathHint :: FilePath -> FilePath -> Maybe PathHint
+pathHint root file
+  | not (outsideProject root file) = Nothing
+  | isAbsolute file = Just TryCabalProjectPath
+  | otherwise = Just TryAbsolutePath
 
 tshow :: Show a => a -> Text
 tshow = T.pack . show

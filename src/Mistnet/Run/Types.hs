@@ -133,6 +133,10 @@ data BreakpointAnswer
     CannotStop (Maybe PathHint)
   | -- | hdb sent no answer for this breakpoint.
     NoAnswer
+  | -- | hdb did not verify the breakpoint, and gave no message. The
+    -- breakpoint has a skip and a condition, and hdb 0.15.0.0 ignores such a
+    -- breakpoint at each line.
+    SkipWithCondition
   deriving (Eq, Show)
 
 -- | What to try for a file outside the project folder, when hdb may know

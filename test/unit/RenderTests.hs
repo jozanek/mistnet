@@ -78,6 +78,7 @@ renderTests =
               \ write the path as cabal.project writes the package, for example ../lib/src/Lib.hs"
             )
           , (NoAnswer, "not verified: hdb sent no answer for this breakpoint")
+          , (SkipWithCondition, "not verified: hdb does not support skip together with if. Use only one of them")
           ]
     , testCase "the answers of a session while the program runs" $ do
         let stillRuns =

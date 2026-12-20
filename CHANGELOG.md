@@ -19,6 +19,21 @@
   text now ends with `mistnet failed: hdb closed the connection`, and the
   exit code is 1. Before, the text said that mistnet ended the session, and
   the exit code was 0.
+- The text of the breakpoints of one file is now right when a line has more
+  than one place to stop, for example a line with a `where` binding. hdb
+  sends several replies for such a line. mistnet gave them to the wrong
+  breakpoints. A breakpoint at line 5 could show as `verified, hdb moved it
+  to line 12`. A line with code could show as `hdb sent no answer`.
+  Now mistnet sends each breakpoint of a file alone, to get its replies, and
+  then all of them together. This holds for `snapshot` and for
+  `session_breakpoints`.
+- A breakpoint with both `skip` and `if` now says that hdb does not support
+  them together. Before, the text said that hdb cannot stop at the line.
+  hdb 0.15.0.0 ignores such a breakpoint at each line. The help no longer
+  shows this form as an example.
+- A breakpoint on a line without code no longer gets the advice to try
+  another path when hdb verified a breakpoint in the same file under
+  another form of the path.
 
 ## 0.2.0.0 (2026-12-16)
 
