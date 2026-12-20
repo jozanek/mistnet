@@ -63,6 +63,10 @@ renderTests =
           [ (Verified (Just 2), "verified")
           , (Verified Nothing, "verified")
           , (Verified (Just 5), "verified, hdb moved it to line 5")
+          ,
+            ( Replaced ((breakpointAt "app/Main.hs" 2) {breakpointCondition = Just "n > 1"})
+            , "not active: replaced by app/Main.hs:2 if n > 1 (hdb keeps one breakpoint for each place)"
+            )
           , (NotVerified "no code at this line", "not verified: no code at this line")
           , (CannotStop Nothing, "not verified: hdb cannot stop at this line")
           ,

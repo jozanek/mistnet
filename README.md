@@ -187,8 +187,8 @@ tab of this repository. Do not open a public issue for it.
   line in `cabal.project`).
 - Two breakpoints can mean the same place to hdb, for example two conditions
   on one line, or two lines of one expression. Then hdb keeps only the last
-  one, but mistnet shows both as `verified`. For two conditions on one line,
-  write one breakpoint with `||`.
+  one, and mistnet shows the other one as `not active`. For two conditions
+  on one line, write one breakpoint with `||`.
 - For a package outside the project folder, use the absolute path of the
   file, or the path with `..` as `cabal.project` writes it, for example
   `../lib/src/Lib.hs:5`. Another form of the path is not verified, because

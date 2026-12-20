@@ -13,9 +13,13 @@
 --   no link to its breakpoint. So mistnet first sends each breakpoint of a
 --   file alone: all replies to this request are for this breakpoint.
 -- * hdb compares paths as text (hdb issue #422). So mistnet tries each form
---   of the path of a file until hdb verifies a breakpoint ('breakpointPaths').
---   When hdb verifies none, a breakpoint in a file outside the project folder
+--   of the path of a file ('breakpointPaths') until hdb shows that it knows
+--   the file: it verifies a breakpoint, or it sends no reply for one. When
+--   no form shows this, a breakpoint in a file outside the project folder
 --   gets a hint ('pathHint').
+-- * hdb keeps one breakpoint for each place where it can stop: the last one.
+--   So mistnet compares the places in the replies, and marks a breakpoint
+--   when a later one has its place.
 -- * The files where hdb has breakpoints are a value ('BreakpointFiles'). A
 --   later call removes the breakpoints of these files.
 module Mistnet.Breakpoints
@@ -146,16 +150,20 @@ setAll toEnd client root specs = do
   answers <- forM byFile $ \entries -> do
     let fileSpecs = map snd entries
     paths <- liftIO (nub . concat <$> mapM (breakpointPaths root . breakpointFile) fileSpecs)
-    (replies, used) <- firstVerified (\path -> forM fileSpecs (\spec -> send path [spec])) paths
+    (replies, known) <- firstKnown (\path -> forM fileSpecs (\spec -> send path [spec])) paths
+    -- hdb has breakpoints in the file only when it verified one.
+    let used
+          | any (any breakpointResultVerified) replies = known
+          | otherwise = Nothing
     forM_ used $ \path ->
       when (length fileSpecs > 1) (void (send path fileSpecs))
     let
-      -- When hdb verified a breakpoint of the file, it knows the file.
       hint spec
-        | isJust used = Nothing
+        | isJust known = Nothing
         | otherwise = pathHint root (breakpointFile spec)
-      status (i, spec) own = (i, BreakpointStatus spec (answerOf (hint spec) spec own))
-    pure (zipWith status entries replies, used)
+      answer spec own = (spec, placeOf own, answerOf (hint spec) spec own)
+      status (i, spec) final = (i, BreakpointStatus spec final)
+    pure (zipWith status entries (markReplaced (zipWith answer fileSpecs replies)), used)
   pure (map snd (sortOn fst (concatMap fst answers)), mapMaybe snd answers)
   where
     send :: FilePath -> [BreakpointSpec] -> ExceptT End IO [BreakpointResult]
@@ -170,32 +178,66 @@ setAll toEnd client root specs = do
         pure
         (fieldOf "breakpoints" body)
     -- hdb compares paths as text (hdb issue #422). So try each form of the
-    -- path until hdb verifies a breakpoint. Without one, keep the replies for
-    -- the first form.
-    firstVerified _ [] = pure ([], Nothing)
-    firstVerified try (path : rest) = do
+    -- path until hdb knows the file. Without such a form, keep the replies
+    -- for the first one.
+    firstKnown _ [] = pure ([], Nothing)
+    firstKnown try (path : rest) = do
       replies <- try path
-      if any (any breakpointResultVerified) replies
+      if any knows replies
         then pure (replies, Just path)
         else do
-          (later, used) <- firstVerified try rest
-          pure (if isJust used then later else replies, used)
+          (later, known) <- firstKnown try rest
+          pure (if isJust known then later else replies, known)
+    -- For a path that hdb does not know, it sends one reply that is not
+    -- verified. So no reply at all also shows that hdb knows the file: it
+    -- found the line, but there is only dead code.
+    knows own = null own || any breakpointResultVerified own
 
 -- | The answer for a breakpoint, from the replies to a request with only this
--- breakpoint. hdb 0.15.0.0 sends a verified reply for each place where it can
--- stop: several for some @where@ bindings, and none for dead code. The line in
--- it is the start of the expression, which can be before the line of the
--- breakpoint. A line without code gets one reply that is not verified. A
--- breakpoint with a skip and a condition gets the same reply for each line:
--- hdb does not support this combination.
+-- breakpoint. hdb 0.15.0.0 sends several verified replies for some @where@
+-- bindings, all with one place, and none for dead code. The line in a reply is
+-- the start of the expression, which can be before the line of the breakpoint.
+-- A line without code gets one reply that is not verified. A breakpoint with a
+-- skip and a condition gets the same reply for each line: hdb does not support
+-- this combination.
 answerOf :: Maybe PathHint -> BreakpointSpec -> [BreakpointResult] -> BreakpointAnswer
 answerOf _ _ [] = NoAnswer
-answerOf hint spec (reply : _) = case reply of
-  BreakpointResult True line _ -> Verified line
-  BreakpointResult False _ (Just message) -> NotVerified message
-  BreakpointResult False _ Nothing
-    | isJust (breakpointSkip spec) && isJust (breakpointCondition spec) -> SkipWithCondition
-    | otherwise -> CannotStop hint
+answerOf hint spec (reply : _)
+  | breakpointResultVerified reply = Verified (breakpointResultLine reply)
+  | Just message <- breakpointResultMessage reply = NotVerified message
+  | isJust (breakpointSkip spec) && isJust (breakpointCondition spec) = SkipWithCondition
+  | otherwise = CannotStop hint
+
+-- | A place where hdb can stop: the start and the end of an expression, each
+-- as a line and a column. Two expressions can have one start and two ends.
+-- They are two places.
+type Place = (Int, Int, Int, Int)
+
+-- | The place of a breakpoint that hdb verified. hdb 0.15.0.0 takes one place
+-- for each breakpoint, and all its replies have this place.
+placeOf :: [BreakpointResult] -> Maybe Place
+placeOf (reply : _)
+  | breakpointResultVerified reply =
+      (,,,)
+        <$> breakpointResultLine reply
+        <*> breakpointResultColumn reply
+        <*> breakpointResultEndLine reply
+        <*> breakpointResultEndColumn reply
+placeOf _ = Nothing
+
+-- | hdb keeps one breakpoint for each place: the last one in the request with
+-- all breakpoints of the file. So change the answer of a breakpoint when a
+-- later one has its place. The breakpoints are those of one file, in the
+-- order of the request, each with its place and its answer.
+markReplaced :: [(BreakpointSpec, Maybe Place, BreakpointAnswer)] -> [BreakpointAnswer]
+markReplaced breakpoints = zipWith mark [0 :: Int ..] breakpoints
+  where
+    -- The breakpoint that hdb keeps at each place: 'Map.fromList' takes the
+    -- last one.
+    keptAt = Map.fromList [(place, (i, spec)) | (i, (spec, Just place, _)) <- zip [0 ..] breakpoints]
+    mark i (_, place, answer) = case place >>= (`Map.lookup` keptAt) of
+      Just (kept, later) | kept /= i -> Replaced later
+      _ -> answer
 
 setBreakpointsArguments :: FilePath -> [BreakpointSpec] -> Value
 setBreakpointsArguments path specs =
@@ -245,8 +287,8 @@ pathThroughProject root file
     rootRest = drop common rootParts
     fileRest = drop common fileParts
 
--- | What to try for a file outside the project folder, when hdb verified no
--- breakpoint in it. hdb gives the same answer for a line without code and for
+-- | What to try for a file outside the project folder, when no reply shows
+-- that hdb knows it. hdb gives the same answer for a line without code and for
 -- a file that it knows by another path (hdb issue #422).
 pathHint :: FilePath -> FilePath -> Maybe PathHint
 pathHint root file

@@ -1,0 +1,24 @@
+Breakpoints:
+  app/Main.hs:17 if itemPrice item == 3  not active: replaced by app/Main.hs:17 if itemPrice item == 7 (hdb keeps one breakpoint for each place)
+  app/Main.hs:17 if itemPrice item == 7  verified
+
+Stop 1: breakpoint
+  Stack:
+    Main.report  app/Main.hs:17:3
+  Locals:
+    _result :: IO () = <fn> :: IO ()
+    item :: Item = Item
+    doubled :: Int = _
+  Expressions:
+    itemName item :: String = "cheese"
+
+Program output:
+  start
+  apple: 6
+  bread: 10
+  cheese: 14
+  total: 15
+
+End: the program finished.
+
+Note: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it.

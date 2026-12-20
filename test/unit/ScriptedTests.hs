@@ -181,16 +181,49 @@ scriptedTests =
     , testCase "an answer with a message from hdb, or without a reply, gets no hint" $
         withProject $ \root -> do
           let lib = takeDirectory root </> "lib" </> "Lib.hs"
-              answerFor reply = do
-                -- The same reply for both paths of the file.
-                let script = startUp (replicate 2 (on "setBreakpoints" [Respond reply])) [Emit "terminated" Null] ++ [disconnected]
+              answerFor paths reply = do
+                -- The same reply for each path of the file that mistnet tries.
+                let script = startUp (replicate paths (on "setBreakpoints" [Respond reply])) [Emit "terminated" Null] ++ [disconnected]
                 scripted <- runScripted root (\r -> r {requestBreakpoints = [breakpointAt lib 5]}) 1 script
                 scriptedReport scripted @?= []
                 pure (map statusAnswer (resultBreakpoints (scriptedResult scripted)))
-          withMessage <- answerFor (object ["breakpoints" .= [object ["verified" .= False, "message" .= String "no code"]]])
+          withMessage <- answerFor 2 (object ["breakpoints" .= [object ["verified" .= False, "message" .= String "no code"]]])
           withMessage @?= [NotVerified "no code"]
-          withoutReply <- answerFor (breakpointsReply [])
+          -- No reply shows that hdb knows the file by the first path.
+          withoutReply <- answerFor 1 (breakpointsReply [])
           withoutReply @?= [NoAnswer]
+    , testCase "no reply for a breakpoint shows that hdb knows the file by this path" $
+        withProject $ \root -> do
+          let lib = takeDirectory root </> "lib" </> "Lib.hs"
+              through = root </> ".." </> "lib" </> "Lib.hs"
+              -- Line 6 has dead code and line 2 has no code. hdb does not know
+              -- the first path, so it verifies nothing there. For the second
+              -- path, it sends no reply for the dead code.
+              specs = [breakpointAt lib 6, breakpointAt lib 2]
+              script =
+                startUp
+                  [on "setBreakpoints" [Respond (breakpointsReply some)] | some <- [[Nothing], [Nothing], [], [Nothing]]]
+                  [Emit "terminated" Null]
+                  ++ [disconnected]
+          scripted <- runScripted root (\r -> r {requestBreakpoints = specs}) 1 script
+          scriptedReport scripted @?= []
+          map statusAnswer (resultBreakpoints (scriptedResult scripted)) @?= [NoAnswer, CannotStop Nothing]
+          -- mistnet sets no breakpoints together: hdb verified none.
+          setRequests (scriptedRequests scripted) @?= [(Just lib, [6]), (Just lib, [2]), (Just through, [6]), (Just through, [2])]
+    , testCase "the last breakpoint at a place replaces the earlier ones" $
+        withProject $ \root -> do
+          answers <-
+            answersOf root [(inMain 12, [Just 12]), (inMain 13, [Just 12]), (inMain 20, [Just 20]), (inMain 14, [Just 12])]
+          answers @?= [Replaced (inMain 14), Replaced (inMain 14), Verified (Just 20), Verified (Just 12)]
+    , testCase "breakpoints of two files have no place in common" $
+        withProject $ \root -> do
+          let lib = takeDirectory root </> "lib" </> "Lib.hs"
+              specs = [inMain 12, breakpointAt lib 12]
+              reply = on "setBreakpoints" [Respond (breakpointsReply [Just 12])]
+              script = startUp [reply, reply] [Emit "terminated" Null] ++ [disconnected]
+          scripted <- runScripted root (\r -> r {requestBreakpoints = specs}) 1 script
+          scriptedReport scripted @?= []
+          map statusAnswer (resultBreakpoints (scriptedResult scripted)) @?= [Verified (Just 12), Verified (Just 12)]
     , testGroup
         "each breakpoint gets the answer from its own replies"
         [ testCase name $
@@ -199,7 +232,7 @@ scriptedTests =
               answers @?= [answer | (_, _, answer) <- breakpoints]
         | (name, breakpoints) <-
             [
-              ( "a line with three places to stop"
+              ( "a line with three replies"
               ,
                 [ (inMain 12, [Just 12, Just 12, Just 12], Verified (Just 12))
                 , (inMain 5, [Just 5], Verified (Just 5))
@@ -307,11 +340,13 @@ breakpointReply verified = Respond (breakpointsReply [if verified then Just 5 el
 
 -- | The body of the reply to a @setBreakpoints@ request, with one reply for
 -- each element: a verified breakpoint at the line, or, for 'Nothing', a
--- breakpoint that is not verified.
+-- breakpoint that is not verified. One line has one place.
 breakpointsReply :: [Maybe Int] -> Value
-breakpointsReply replies = object ["breakpoints" .= map reply replies]
+breakpointsReply replies = object ["breakpoints" .= map (maybe notVerified verifiedAt) replies]
   where
-    reply = maybe (object ["verified" .= False]) (\line -> object ["verified" .= True, "line" .= int line])
+    notVerified = object ["verified" .= False]
+    verifiedAt line =
+      object ["verified" .= True, "line" .= int line, "column" .= int 3, "endLine" .= int line, "endColumn" .= int 9]
 
 -- | The requests that set the breakpoints of one file, when hdb knows its
 -- first path or verifies none. Each element has the replies for one
