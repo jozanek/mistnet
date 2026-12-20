@@ -122,13 +122,21 @@ breakpointStatusLine :: BreakpointStatus -> Text
 breakpointStatusLine status = "  " <> renderBreakpointSpec (statusSpec status) <> "  " <> describe
   where
     describe = case statusAnswer status of
-      Verified (Just line)
-        | line /= breakpointLine (statusSpec status) -> "verified, hdb moved it to line " <> tshow line
-      Verified _ -> "verified"
+      Verified line -> verified line
+      Replaced later -> "not active: " <> replacedBy "replaced" later
+      ReplacedInPart line later -> verified line <> ", but " <> replacedBy "replaced at some places" later
       NotVerified message -> "not verified: " <> message
       CannotStop hint -> "not verified: hdb cannot stop at this line" <> maybe "" hintText hint
       NoAnswer -> "not verified: hdb sent no answer for this breakpoint"
       SkipWithCondition -> "not verified: hdb does not support skip together with if. Use only one of them"
+    verified (Just line)
+      | line /= breakpointLine (statusSpec status) = "verified, hdb moved it to line " <> tshow line
+    verified _ = "verified"
+    replacedBy what later =
+      what
+        <> " by "
+        <> T.intercalate " and by " (map renderBreakpointSpec later)
+        <> " (hdb keeps one breakpoint for each place)"
 
 -- | The hint for a file outside the project folder.
 hintText :: PathHint -> Text

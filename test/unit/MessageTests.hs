@@ -46,7 +46,7 @@ messageTests =
     , testCase "setBreakpoints body"
         $ body
           "{\"breakpoints\":[{\"column\":5,\"endColumn\":30,\"endLine\":12,\"id\":0,\"line\":12,\"source\":{\"path\":\"/p/src/Report.hs\"},\"verified\":true}]}"
-        $ \b -> fieldOf "breakpoints" b @?= Right [BreakpointResult True (Just 12) Nothing]
+        $ \b -> fieldOf "breakpoints" b @?= Right [BreakpointResult True (Just 12) (Just 5) (Just 12) (Just 30) Nothing]
     , testCase "stackTrace body"
         $ body
           "{\"stackFrames\":[{\"column\":5,\"endColumn\":30,\"endLine\":12,\"id\":1,\"line\":12,\"name\":\"Report.loadReport\",\"source\":{\"path\":\"/p/src/Report.hs\"}}],\"totalFrames\":1}"

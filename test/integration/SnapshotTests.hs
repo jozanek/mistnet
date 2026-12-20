@@ -65,8 +65,9 @@ snapshotTests =
         let answersFor lines' = do
               let req = (defaultRequest root "app/Main.hs") {requestBreakpoints = map (breakpointAt "app/Main.hs") lines'}
               map statusAnswer . resultBreakpoints <$> runSnapshot (defaultSnapshot req)
+        -- Line 5 comes twice, so the second breakpoint replaces the first.
         between <- answersFor [5, 11, 5]
-        between @?= [Verified (Just 5), NoAnswer, Verified (Just 5)]
+        between @?= [Replaced [breakpointAt "app/Main.hs" 5], NoAnswer, Verified (Just 5)]
         -- On line 15, hdb finds only the dead binding. Line 16 is in an
         -- expression that starts on line 15.
         oneStartLine <- answersFor [16, 5, 15]
@@ -80,6 +81,37 @@ snapshotTests =
                 }
         result <- runSnapshot (defaultSnapshot req)
         map statusAnswer (resultBreakpoints result) @?= [Verified (Just 4), CannotStop Nothing]
+    , testCase "a dead-code line in a package outside the project folder gets no advice about its path" $ do
+        root <- makeAbsolute ("test/integration/programs" </> "outside")
+        lib <- makeAbsolute ("test/integration/programs" </> "outside-lib/src/Lib.hs")
+        let answersFor file = do
+              let req = (defaultRequest root "app/Main.hs") {requestBreakpoints = [breakpointAt file 6]}
+              map statusAnswer . resultBreakpoints <$> runSnapshot (defaultSnapshot req)
+        absolute <- answersFor lib
+        absolute @?= [NoAnswer]
+        relative <- answersFor "../outside-lib/src/Lib.hs"
+        relative @?= [NoAnswer]
+    , -- The two conditions are on one line, so only the second breakpoint
+      -- stops the program: once, at cheese.
+      goldenStops "counter-replaced" "counter" 5 $ \r ->
+        r
+          { requestBreakpoints =
+              [ (breakpointAt "app/Main.hs" 17) {breakpointCondition = Just ("itemPrice item == " <> price)}
+              | price <- ["3", "7"]
+              ]
+          , requestExpressions = ["itemName item"]
+          }
+    , testCase "a later breakpoint replaces an earlier one only at the same place" $ do
+        root <- makeAbsolute ("test/integration/programs" </> "places")
+        let specs = map (breakpointAt "app/Main.hs") [10, 11, 12, 15, 16]
+            req = (defaultRequest root "app/Main.hs") {requestBreakpoints = specs}
+        result <- runSnapshot (SnapshotRequest req 8)
+        -- Lines 10 to 12 are one expression. Lines 15 and 16 give two
+        -- expressions with one start and two ends.
+        let line12 = breakpointAt "app/Main.hs" 12
+        map statusAnswer (resultBreakpoints result)
+          @?= [Replaced [line12], Replaced [line12], Verified (Just 10), Verified (Just 15), Verified (Just 15)]
+        [frameLine frame | Stop {stopFrames = frame : _} <- resultStops result] @?= [10, 15, 15]
     , golden "thunk-throws" "thunk" $ \r ->
         r {requestBreakpoints = [breakpointAt "app/Main.hs" 7], requestExpressions = ["x", "1 + 1"]}
     , golden "crash-uncaught-stop" "crash" $ \r ->
