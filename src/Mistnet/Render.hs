@@ -128,7 +128,7 @@ breakpointStatusLine status = "  " <> renderBreakpointSpec (statusSpec status) <
       NotVerified message -> "not verified: " <> message
       CannotStop hint -> "not verified: hdb cannot stop at this line" <> maybe "" hintText hint
       NoAnswer -> "not verified: hdb sent no answer for this breakpoint"
-      Unmatched -> "unknown: mistnet cannot tell which answer of hdb is for this breakpoint"
+      SkipWithCondition -> "not verified: hdb does not support skip together with if. Use only one of them"
 
 -- | The hint for a file outside the project folder.
 hintText :: PathHint -> Text

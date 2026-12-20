@@ -6,6 +6,7 @@ module SessionTests (sessionTests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (finally)
+import Control.Monad (replicateM)
 import Data.Aeson (Value, object, (.=))
 import Data.Aeson.Types (Pair)
 import Data.ByteString.Lazy qualified as BL
@@ -60,6 +61,19 @@ sessionTests =
             ]
             `finally` closeSessions sessions
         pure (transcript calls)
+    , testCase "several breakpoints of one file, set at a stop, all stop the program" $ do
+        root <- makeAbsolute "test/integration/programs/counter"
+        sessions <- newSessions 600
+        flip finally (closeSessions sessions) $ do
+          started <-
+            startSession sessions (defaultRequest root "app/Main.hs") {requestBreakpoints = [breakpointAt "app/Main.hs" 7]}
+          assertStopped started
+          let specs = [breakpointAt "app/Main.hs" 17, breakpointAt "app/Main.hs" 9]
+          set <- setSessionBreakpoints sessions specs
+          answerOf set
+            @?= Just (BreakpointsSet [BreakpointStatus spec (Verified (Just (breakpointLine spec))) | spec <- specs])
+          moves <- replicateM 4 (stepSession sessions ResumeContinue)
+          [frameLine frame | Reply _ (Moved (OutcomeStop _ Stop {stopFrames = frame : _}) _) <- moves] @?= [17, 17, 17, 9]
     , testCase "while the program runs, evaluation and breakpoints wait for a stop" $
         withSystemTempDirectory "mistnet-test" $ \tmp -> do
           let trace = tmp </> "trace.jsonl"

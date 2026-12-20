@@ -1,5 +1,5 @@
 Breakpoints:
-  app/Main.hs:12 skip 1 if r > 1  not verified: hdb cannot stop at this line
+  app/Main.hs:12 skip 1 if r > 1  not verified: hdb does not support skip together with if. Use only one of them
   app/Main.hs:5  verified
 
 Stop 1: breakpoint

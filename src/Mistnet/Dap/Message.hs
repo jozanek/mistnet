@@ -18,7 +18,6 @@ module Mistnet.Dap.Message
   , OutputBody (..)
   , ExitedBody (..)
   , BreakpointResult (..)
-  , BreakpointLocation (..)
   , StackFrame (..)
   , Scope (..)
   , Variable (..)
@@ -142,14 +141,6 @@ data BreakpointResult = BreakpointResult
 instance FromJSON BreakpointResult where
   parseJSON = withObject "breakpoint" $ \o ->
     BreakpointResult <$> o .: "verified" <*> o .:? "line" <*> o .:? "message"
-
--- | One location in the reply to @breakpointLocations@: the line where hdb
--- can stop for the requested line.
-newtype BreakpointLocation = BreakpointLocation {locationLine :: Int}
-  deriving (Eq, Show)
-
-instance FromJSON BreakpointLocation where
-  parseJSON = withObject "location" $ \o -> BreakpointLocation <$> o .: "line"
 
 data StackFrame = StackFrame
   { frameId :: Int

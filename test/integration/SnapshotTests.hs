@@ -60,14 +60,26 @@ snapshotTests =
               , breakpointAt "app/Main.hs" 5
               ]
           }
-    , testCase "a line with dead code between two breakpoints at one line" $ do
+    , testCase "a line with dead code next to live code" $ do
         root <- makeAbsolute ("test/integration/programs" </> "bindings")
+        let answersFor lines' = do
+              let req = (defaultRequest root "app/Main.hs") {requestBreakpoints = map (breakpointAt "app/Main.hs") lines'}
+              map statusAnswer . resultBreakpoints <$> runSnapshot (defaultSnapshot req)
+        between <- answersFor [5, 11, 5]
+        between @?= [Verified (Just 5), NoAnswer, Verified (Just 5)]
+        -- On line 15, hdb finds only the dead binding. Line 16 is in an
+        -- expression that starts on line 15.
+        oneStartLine <- answersFor [16, 5, 15]
+        oneStartLine @?= [Verified (Just 15), Verified (Just 5), NoAnswer]
+    , testCase "a file outside the project folder, written in two ways, gets no hint when hdb knows it" $ do
+        root <- makeAbsolute ("test/integration/programs" </> "outside")
+        lib <- makeAbsolute ("test/integration/programs" </> "outside-lib/src/Lib.hs")
         let req =
               (defaultRequest root "app/Main.hs")
-                { requestBreakpoints = [breakpointAt "app/Main.hs" line | line <- [5, 11, 5]]
+                { requestBreakpoints = [breakpointAt lib 4, breakpointAt "../outside-lib/src/Lib.hs" 2]
                 }
         result <- runSnapshot (defaultSnapshot req)
-        map statusAnswer (resultBreakpoints result) @?= [Verified (Just 5), NoAnswer, Verified (Just 5)]
+        map statusAnswer (resultBreakpoints result) @?= [Verified (Just 4), CannotStop Nothing]
     , golden "thunk-throws" "thunk" $ \r ->
         r {requestBreakpoints = [breakpointAt "app/Main.hs" 7], requestExpressions = ["x", "1 + 1"]}
     , golden "crash-uncaught-stop" "crash" $ \r ->
