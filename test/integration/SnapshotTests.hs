@@ -67,7 +67,7 @@ snapshotTests =
               map statusAnswer . resultBreakpoints <$> runSnapshot (defaultSnapshot req)
         -- Line 5 comes twice, so the second breakpoint replaces the first.
         between <- answersFor [5, 11, 5]
-        between @?= [Replaced [breakpointAt "app/Main.hs" 5], NoAnswer, Verified (Just 5)]
+        between @?= [Replaced (breakpointAt "app/Main.hs" 5), NoAnswer, Verified (Just 5)]
         -- On line 15, hdb finds only the dead binding. Line 16 is in an
         -- expression that starts on line 15.
         oneStartLine <- answersFor [16, 5, 15]
@@ -110,7 +110,7 @@ snapshotTests =
         -- expressions with one start and two ends.
         let line12 = breakpointAt "app/Main.hs" 12
         map statusAnswer (resultBreakpoints result)
-          @?= [Replaced [line12], Replaced [line12], Verified (Just 10), Verified (Just 15), Verified (Just 15)]
+          @?= [Replaced line12, Replaced line12, Verified (Just 10), Verified (Just 15), Verified (Just 15)]
         [frameLine frame | Stop {stopFrames = frame : _} <- resultStops result] @?= [10, 15, 15]
     , golden "thunk-throws" "thunk" $ \r ->
         r {requestBreakpoints = [breakpointAt "app/Main.hs" 7], requestExpressions = ["x", "1 + 1"]}

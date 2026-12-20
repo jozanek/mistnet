@@ -210,57 +210,17 @@ scriptedTests =
           map statusAnswer (resultBreakpoints (scriptedResult scripted)) @?= [NoAnswer, CannotStop Nothing]
           -- mistnet sets no breakpoints together: hdb verified none.
           setRequests (scriptedRequests scripted) @?= [(Just lib, [6]), (Just lib, [2]), (Just through, [6]), (Just through, [2])]
-    , testGroup
-        "a later breakpoint takes the places of an earlier one"
-        [ testCase name $
-            withProject $ \root -> do
-              answers <- answersAt root [(spec, places) | (spec, places, _) <- breakpoints]
-              answers @?= [answer | (_, _, answer) <- breakpoints]
-        | (name, breakpoints) <-
-            [
-              ( "two conditions on one line"
-              ,
-                [ (inMainIf 12 "x == 1", [placeA], Replaced [inMainIf 12 "x == 2"])
-                , (inMainIf 12 "x == 2", [placeA], Verified (Just 12))
-                ]
-              )
-            ,
-              ( "the last of three breakpoints keeps the place"
-              ,
-                [ (inMainIf 12 "x == 1", [placeA], Replaced [inMain 13])
-                , (inMainIf 12 "x == 2", [placeA], Replaced [inMain 13])
-                , (inMain 13, [placeA], Verified (Just 12))
-                ]
-              )
-            ,
-              ( "a later breakpoint with only some of the places"
-              ,
-                [ (inMain 12, [placeA, placeB, placeC], ReplacedInPart (Just 12) [inMain 13])
-                , (inMain 13, [placeB], Verified (Just 12))
-                ]
-              )
-            ,
-              ( "later breakpoints that have all places together"
-              ,
-                [ (inMain 12, [placeA, placeB], Replaced [inMain 13, inMain 14])
-                , (inMain 13, [placeA], Verified (Just 12))
-                , (inMain 14, [placeB], Verified (Just 12))
-                ]
-              )
-            ,
-              ( "expressions with one start and two ends are two places"
-              ,
-                [ (inMain 12, [((12, 11), (12, 17))], Verified (Just 12))
-                , (inMain 13, [((12, 11), (13, 11))], Verified (Just 12))
-                ]
-              )
-            ]
-        ]
+    , testCase "the last breakpoint at a place replaces the earlier ones" $
+        withProject $ \root -> do
+          answers <-
+            answersOf root [(inMain 12, [Just 12]), (inMain 13, [Just 12]), (inMain 20, [Just 20]), (inMain 14, [Just 12])]
+          answers @?= [Replaced (inMain 14), Replaced (inMain 14), Verified (Just 20), Verified (Just 12)]
     , testCase "breakpoints of two files have no place in common" $
         withProject $ \root -> do
           let lib = takeDirectory root </> "lib" </> "Lib.hs"
               specs = [inMain 12, breakpointAt lib 12]
-              script = startUp (replicate 2 (on "setBreakpoints" [placesReply [placeA]])) [Emit "terminated" Null] ++ [disconnected]
+              reply = on "setBreakpoints" [Respond (breakpointsReply [Just 12])]
+              script = startUp [reply, reply] [Emit "terminated" Null] ++ [disconnected]
           scripted <- runScripted root (\r -> r {requestBreakpoints = specs}) 1 script
           scriptedReport scripted @?= []
           map statusAnswer (resultBreakpoints (scriptedResult scripted)) @?= [Verified (Just 12), Verified (Just 12)]
@@ -272,7 +232,7 @@ scriptedTests =
               answers @?= [answer | (_, _, answer) <- breakpoints]
         | (name, breakpoints) <-
             [
-              ( "a line with three places to stop"
+              ( "a line with three replies"
               ,
                 [ (inMain 12, [Just 12, Just 12, Just 12], Verified (Just 12))
                 , (inMain 5, [Just 5], Verified (Just 5))
@@ -380,11 +340,13 @@ breakpointReply verified = Respond (breakpointsReply [if verified then Just 5 el
 
 -- | The body of the reply to a @setBreakpoints@ request, with one reply for
 -- each element: a verified breakpoint at the line, or, for 'Nothing', a
--- breakpoint that is not verified.
+-- breakpoint that is not verified. One line has one place.
 breakpointsReply :: [Maybe Int] -> Value
-breakpointsReply replies = object ["breakpoints" .= map reply replies]
+breakpointsReply replies = object ["breakpoints" .= map (maybe notVerified verifiedAt) replies]
   where
-    reply = maybe (object ["verified" .= False]) (\line -> object ["verified" .= True, "line" .= int line])
+    notVerified = object ["verified" .= False]
+    verifiedAt line =
+      object ["verified" .= True, "line" .= int line, "column" .= int 3, "endLine" .= int line, "endColumn" .= int 9]
 
 -- | The requests that set the breakpoints of one file, when hdb knows its
 -- first path or verifies none. Each element has the replies for one
@@ -398,47 +360,6 @@ setting replies = [on "setBreakpoints" [Respond (breakpointsReply some)] | some 
 -- | A breakpoint in @app/Main.hs@.
 inMain :: Int -> BreakpointSpec
 inMain = breakpointAt "app/Main.hs"
-
--- | A breakpoint in @app/Main.hs@ with a condition.
-inMainIf :: Int -> Text -> BreakpointSpec
-inMainIf line condition = (inMain line) {breakpointCondition = Just condition}
-
--- | A place where hdb can stop: the start and the end of an expression, each
--- as a line and a column.
-type Place = ((Int, Int), (Int, Int))
-
--- | Three places on line 12.
-placeA, placeB, placeC :: Place
-placeA = ((12, 3), (12, 9))
-placeB = ((12, 12), (12, 20))
-placeC = ((12, 23), (12, 30))
-
--- | The reply to a @setBreakpoints@ request, with one verified breakpoint for
--- each place.
-placesReply :: [Place] -> Action
-placesReply places = Respond (object ["breakpoints" .= map reply places])
-  where
-    reply ((line, column), (endLine, endColumn)) =
-      object
-        [ "verified" .= True
-        , "line" .= int line
-        , "column" .= int column
-        , "endLine" .= int endLine
-        , "endColumn" .= int endColumn
-        ]
-
--- | The answers for breakpoints of one file. Each breakpoint comes with the
--- places in the replies of hdb to a request with only this breakpoint.
-answersAt :: FilePath -> [(BreakpointSpec, [Place])] -> IO [BreakpointAnswer]
-answersAt root breakpoints = do
-  -- Each breakpoint alone, and then all of them.
-  let replies = map snd breakpoints
-      script =
-        startUp [on "setBreakpoints" [placesReply some] | some <- replies ++ [concat replies]] [Emit "terminated" Null]
-          ++ [disconnected]
-  scripted <- runScripted root (\r -> r {requestBreakpoints = map fst breakpoints}) 1 script
-  scriptedReport scripted @?= []
-  pure (map statusAnswer (resultBreakpoints (scriptedResult scripted)))
 
 -- | A @stopped@ event of thread 1.
 stopped :: Action

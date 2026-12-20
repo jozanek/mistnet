@@ -231,19 +231,17 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
   go.
 - **One answer for each breakpoint.** DAP asks for one reply for each
   breakpoint of a `setBreakpoints` request, in the same order. hdb 0.15.0.0
-  sends one verified reply for each place where it can stop: several for
-  some `where` bindings, and none for dead code. The list has no link from a
+  sends several verified replies for some `where` bindings, all with one
+  start and one end, and none for dead code. The list has no link from a
   reply to its breakpoint. So mistnet sends each breakpoint of a file alone:
   all replies to this request are for this breakpoint. Each request replaces
   the one before, so the last request has all breakpoints of the file.
   mistnet sends it only when hdb verified a breakpoint.
   hdb keeps one breakpoint for each place where it can stop, and the last
   one in a request wins. So mistnet compares the places in the replies. When
-  a later breakpoint has a place of an earlier one, the answer for the
-  earlier one is `Replaced`, or `ReplacedInPart` when it keeps other places.
-  A place is the start and the end of an expression: two expressions can
-  start at one column of one line. hdb 0.15.0.0 sends one start and end for
-  all replies of one breakpoint, so `ReplacedInPart` does not happen with it.
+  a later breakpoint has the place of an earlier one, the answer for the
+  earlier one is `Replaced`. A place is the start and the end of an
+  expression: two expressions can start at one column of one line.
   The line in a reply is the line where the expression starts. For a line
   inside an expression over several lines, this is an earlier line.
   Another way is to ask `breakpointLocations` for each breakpoint, and to

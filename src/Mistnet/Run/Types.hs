@@ -125,14 +125,9 @@ data BreakpointAnswer
     -- sent one.
     Verified (Maybe Int)
   | -- | hdb verified the breakpoint, but it does not stop the program. hdb
-    -- keeps one breakpoint for each place where it can stop, and later
-    -- breakpoints have all places of this one. The list has these
-    -- breakpoints, in the order of the request.
-    Replaced [BreakpointSpec]
-  | -- | As 'Replaced', but later breakpoints have only some of the places.
-    -- So the breakpoint still stops the program at the others. The line is as
-    -- in 'Verified'.
-    ReplacedInPart (Maybe Int) [BreakpointSpec]
+    -- keeps one breakpoint for each place where it can stop: at this place, it
+    -- keeps the later breakpoint in this field.
+    Replaced BreakpointSpec
   | -- | hdb did not verify the breakpoint, and said why. The text is hdb's
     -- message.
     NotVerified Text
@@ -163,7 +158,6 @@ data PathHint
 statusVerified :: BreakpointStatus -> Bool
 statusVerified status = case statusAnswer status of
   Verified _ -> True
-  ReplacedInPart _ _ -> True
   _ -> False
 
 data Stop = Stop
