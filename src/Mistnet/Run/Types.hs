@@ -124,6 +124,10 @@ data BreakpointAnswer
   = -- | hdb verified the breakpoint. The line is where hdb put it, if hdb
     -- sent one.
     Verified (Maybe Int)
+  | -- | hdb verified the breakpoint, but it does not stop the program. hdb
+    -- keeps one breakpoint for each place where it can stop: at this place, it
+    -- keeps the later breakpoint in this field.
+    Replaced BreakpointSpec
   | -- | hdb did not verify the breakpoint, and said why. The text is hdb's
     -- message.
     NotVerified Text
@@ -150,6 +154,7 @@ data PathHint
     TryCabalProjectPath
   deriving (Eq, Show)
 
+-- | hdb verified the breakpoint, and it can stop the program.
 statusVerified :: BreakpointStatus -> Bool
 statusVerified status = case statusAnswer status of
   Verified _ -> True

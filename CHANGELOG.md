@@ -34,6 +34,15 @@
 - A breakpoint on a line without code no longer gets the advice to try
   another path when hdb verified a breakpoint in the same file under
   another form of the path.
+- mistnet now says when a later breakpoint replaces an earlier one. hdb
+  keeps one breakpoint for each place where it can stop, for example for two
+  conditions on one line, or for two lines of one expression. So only the
+  last one stops the program there. Before, the text showed all of them as
+  `verified`. Now the earlier one shows as `not active: replaced by` and the
+  later breakpoint. This also holds when you give one breakpoint twice.
+- A dead-code line in a package outside the project folder no longer gets
+  the advice to try another path. With an absolute path, the text now says
+  `hdb sent no answer for this breakpoint`, as with a path with `..`.
 
 ## 0.2.0.0 (2026-12-16)
 

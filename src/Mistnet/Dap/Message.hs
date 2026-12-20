@@ -130,17 +130,27 @@ newtype ExitedBody = ExitedBody {exitedCode :: Int}
 instance FromJSON ExitedBody where
   parseJSON = withObject "exited" $ \o -> ExitedBody <$> o .: "exitCode"
 
--- | One breakpoint in the reply to @setBreakpoints@.
+-- | One breakpoint in the reply to @setBreakpoints@. The line and the column
+-- are the start of the expression where hdb stops.
 data BreakpointResult = BreakpointResult
   { breakpointResultVerified :: Bool
   , breakpointResultLine :: Maybe Int
+  , breakpointResultColumn :: Maybe Int
+  , breakpointResultEndLine :: Maybe Int
+  , breakpointResultEndColumn :: Maybe Int
   , breakpointResultMessage :: Maybe Text
   }
   deriving (Eq, Show)
 
 instance FromJSON BreakpointResult where
   parseJSON = withObject "breakpoint" $ \o ->
-    BreakpointResult <$> o .: "verified" <*> o .:? "line" <*> o .:? "message"
+    BreakpointResult
+      <$> o .: "verified"
+      <*> o .:? "line"
+      <*> o .:? "column"
+      <*> o .:? "endLine"
+      <*> o .:? "endColumn"
+      <*> o .:? "message"
 
 data StackFrame = StackFrame
   { frameId :: Int

@@ -125,6 +125,8 @@ breakpointStatusLine status = "  " <> renderBreakpointSpec (statusSpec status) <
       Verified (Just line)
         | line /= breakpointLine (statusSpec status) -> "verified, hdb moved it to line " <> tshow line
       Verified _ -> "verified"
+      Replaced later ->
+        "not active: replaced by " <> renderBreakpointSpec later <> " (hdb keeps one breakpoint for each place)"
       NotVerified message -> "not verified: " <> message
       CannotStop hint -> "not verified: hdb cannot stop at this line" <> maybe "" hintText hint
       NoAnswer -> "not verified: hdb sent no answer for this breakpoint"

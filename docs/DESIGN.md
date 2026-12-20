@@ -45,7 +45,7 @@ text output is in `Mistnet.Render`.
    in one request (see "One answer for each breakpoint"). A group with one
    breakpoint needs one request. A condition is the DAP `condition`. "Skip
    N hits" is the DAP `hitCondition` "N". mistnet sends the path as the
-   user wrote it. If hdb verifies no breakpoint of the file, mistnet tries
+   user wrote it. Until hdb shows that it knows the file, mistnet tries
    other forms of the paths of the group. An absolute path has more forms
    than a relative path (see "More paths for a breakpoint"). All of this is
    in `Mistnet.Breakpoints`.
@@ -219,21 +219,29 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
   `cabal.project` names as `../lib`, this is `PROJECT/../lib/...`. For a
   package that `cabal.project` names by an absolute path, it is the
   absolute path. mistnet cannot ask hdb which form it knows. So for an
-  absolute path it tries three forms, until hdb verifies a breakpoint: the
-  path as the user wrote it, the real path (without symbolic links and
-  `..`), and the path through the project folder. When all fail for a file
-  outside the project folder, `Mistnet.Breakpoints` gives the breakpoint a
-  `PathHint`, and the text says that hdb may know the file by another
-  path. hdb pull request #424 compares the real paths. When mistnet needs
-  an hdb release with this change, the extra requests and the hint can go.
+  absolute path it tries three forms, until hdb shows that it knows the
+  file: the path as the user wrote it, the real path (without symbolic links
+  and `..`), and the path through the project folder. A verified reply shows
+  this. No reply for a breakpoint also shows it: for a path that it does not
+  know, hdb sends one reply that is not verified. When no form shows it for
+  a file outside the project folder, `Mistnet.Breakpoints` gives the
+  breakpoint a `PathHint`, and the text says that hdb may know the file by
+  another path. hdb pull request #424 compares the real paths. When mistnet
+  needs an hdb release with this change, the extra requests and the hint can
+  go.
 - **One answer for each breakpoint.** DAP asks for one reply for each
   breakpoint of a `setBreakpoints` request, in the same order. hdb 0.15.0.0
-  sends one verified reply for each place where it can stop: several for
-  some `where` bindings, and none for dead code. The list has no link from a
+  sends several verified replies for some `where` bindings, all with one
+  start and one end, and none for dead code. The list has no link from a
   reply to its breakpoint. So mistnet sends each breakpoint of a file alone:
   all replies to this request are for this breakpoint. Each request replaces
   the one before, so the last request has all breakpoints of the file.
   mistnet sends it only when hdb verified a breakpoint.
+  hdb keeps one breakpoint for each place where it can stop, and the last
+  one in a request wins. So mistnet compares the places in the replies. When
+  a later breakpoint has the place of an earlier one, the answer for the
+  earlier one is `Replaced`. A place is the start and the end of an
+  expression: two expressions can start at one column of one line.
   The line in a reply is the line where the expression starts. For a line
   inside an expression over several lines, this is an earlier line.
   Another way is to ask `breakpointLocations` for each breakpoint, and to
