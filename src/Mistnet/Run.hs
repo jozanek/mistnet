@@ -8,7 +8,6 @@
 --
 -- * Let the program go on, evaluate and change the breakpoints only at a
 --   stop.
--- * Keep the files where hdb has breakpoints, to remove them later.
 -- * Send no @disconnect@ while the program runs, or when it did not start.
 --   'finishRun' says why.
 --
@@ -30,7 +29,7 @@ module Mistnet.Run
 
 import Control.Exception (bracket, finally)
 import Control.Monad (forM, void)
-import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
 import Data.Aeson (Value (Null), object, (.=))
 import Data.Either (fromRight, lefts)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
@@ -38,7 +37,7 @@ import Data.Maybe (listToMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
-import Mistnet.Breakpoints (BreakpointFiles, noBreakpointFiles, replaceBreakpoints)
+import Mistnet.Breakpoints (Breakpoints, newBreakpoints, replaceBreakpoints)
 import Mistnet.Dap.Client
 import Mistnet.Dap.Message hiding (EvaluateResult (..), StackFrame (..), Variable (..))
 import Mistnet.Dap.Message qualified as Dap
@@ -55,6 +54,7 @@ import System.IO.Temp (withSystemTempDirectory)
 data Run = Run
   { runRequest :: RunRequest
   -- ^ The request, with the real path of the project folder.
+  , runBreakpoints :: Breakpoints
   , runState :: IORef RunState
   }
 
@@ -64,8 +64,6 @@ data RunState = RunState
   -- ^ The number of stops so far.
   , stateShown :: Int
   -- ^ The length of the program output that 'newOutput' gave so far.
-  , stateFiles :: BreakpointFiles
-  -- ^ The files where hdb has breakpoints.
   }
 
 -- | Where the program is. Each phase holds the client, when there is one.
@@ -114,9 +112,10 @@ withRun connect given action = do
   -- folder, and it compares paths as text. So take the symbolic links and
   -- the @..@ out of the project folder.
   root <- canonicalizePath (requestProjectRoot given)
+  breakpoints <- newBreakpoints root
   let req = given {requestProjectRoot = root}
       notStarted client end = do
-        run <- newRun req (NotStarted client end) noBreakpointFiles
+        run <- newRun req breakpoints (NotStarted client end)
         action run [] (OutcomeEnd end)
   connect req $ \case
     Left failure -> notStarted Nothing (EndFailed failure)
@@ -125,16 +124,16 @@ withRun connect given action = do
       case connected of
         Left problem -> notStarted Nothing (EndFailed (NoConnection problem))
         Right client -> flip finally (closeClient client) $ do
-          configured <- setUp client req
+          configured <- setUp client req breakpoints
           case configured of
             Left end -> withHdbOutput client end >>= notStarted (Just client)
-            Right (statuses, files) -> do
-              run <- newRun req (Running client) files
+            Right statuses -> do
+              run <- newRun req breakpoints (Running client)
               outcome <- waitForStop client (requestStopTimeout req) >>= settle run client
               action run statuses outcome
 
-newRun :: RunRequest -> Phase -> BreakpointFiles -> IO Run
-newRun req phase files = Run req <$> newIORef (RunState phase 0 0 files)
+newRun :: RunRequest -> Breakpoints -> Phase -> IO Run
+newRun req breakpoints phase = Run req breakpoints <$> newIORef (RunState phase 0 0)
 
 -- | Let the program go on from the stop, and wait for the next stop or the
 -- end. While the program runs (after a stop timeout), only wait again: hdb
@@ -163,14 +162,11 @@ evaluateInRun run expressions =
 setRunBreakpoints :: Run -> [BreakpointSpec] -> IO (Maybe (Either End [BreakpointStatus]))
 setRunBreakpoints run specs =
   phaseOf run >>= \case
-    AtStop client _ -> do
-      old <- stateFiles <$> readIORef (runState run)
-      replaced <- replaceBreakpoints (EndFailed . ClientFailure) client (runRoot run) old specs
-      case replaced of
-        Right (statuses, files) -> do
-          modifyIORef' (runState run) (\s -> s {stateFiles = files})
-          pure (Just (Right statuses))
-        Left end -> do
+    AtStop client _ ->
+      replaceBreakpoints (runBreakpoints run) client specs >>= \case
+        Right statuses -> pure (Just (Right statuses))
+        Left failure -> do
+          let end = EndFailed failure
           setPhase run (Over client end)
           pure (Just (Left end))
     _ -> pure Nothing
@@ -260,9 +256,9 @@ isProgramOutput line = outputLineCategory line `elem` [Just "stdout", Just "stde
 
 -- | Start the debug session, and set the breakpoints. The first request
 -- after @launch@ waits until hdb has loaded the project. The result has the
--- state of each breakpoint, and the files where hdb has breakpoints now.
-setUp :: Client -> RunRequest -> IO (Either End ([BreakpointStatus], BreakpointFiles))
-setUp client req = runExceptT $ do
+-- state of each breakpoint.
+setUp :: Client -> RunRequest -> Breakpoints -> IO (Either End [BreakpointStatus])
+setUp client req breakpoints = runExceptT $ do
   _ <- dap setUpEnd (request client replyTimeout "initialize" initializeArguments)
   _ <- dap setUpEnd (request client loadTime "launch" (launchArguments req))
   waitForInitialized
@@ -270,14 +266,15 @@ setUp client req = runExceptT $ do
     dap loadEnd
       $ request client loadTime "setExceptionBreakpoints"
       $ object ["filters" .= exceptionFilters (requestExceptionStops req)]
-  set <-
-    ExceptT (replaceBreakpoints setUpEnd client (requestProjectRoot req) noBreakpointFiles (requestBreakpoints req))
+  statuses <- withExceptT setUpFailure (ExceptT (replaceBreakpoints breakpoints client (requestBreakpoints req)))
   _ <- dap setUpEnd (request client replyTimeout "configurationDone" Null)
-  pure set
+  pure statuses
   where
     loadTime = requestLoadTimeout req
     loadEnd (NoReply _ _) = EndFailed (LoadTimeout loadTime)
     loadEnd err = setUpEnd err
+    setUpFailure (ClientFailure err) = setUpEnd err
+    setUpFailure failure = EndFailed failure
     waitForInitialized = do
       event <- dap setUpEnd (nextEvent client loadTime)
       case eventName event of

@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The syntax and the paths of breakpoints, and the hint for a file outside
--- the project folder. The requests are in "ScriptedTests".
+-- | The syntax of breakpoints. The setting, with the paths and the hints, is
+-- in "ScriptedTests".
 module BreakpointTests (breakpointTests) where
 
 import Data.Either (isLeft)
@@ -41,31 +41,4 @@ breakpointTests =
           , "src/Main.hs:12 if"
           , "src/Main.hs:12 when x"
           ]
-    , testCase "a path that is relative or inside the project folder has no second form" $ do
-        pathThroughProject "/w/proj" "src/A.hs" @?= Nothing
-        pathThroughProject "/w/proj" "../lib/src/Lib.hs" @?= Nothing
-        pathThroughProject "/w/proj" "/w/proj/src/A.hs" @?= Nothing
-    , testCase "an absolute path next to the project folder gets .." $
-        pathThroughProject "/w/proj" "/w/lib/src/Lib.hs" @?= Just "/w/proj/../lib/src/Lib.hs"
-    , testCase "an absolute path further away gets more .." $
-        pathThroughProject "/w/a/proj" "/w/other/lib/Lib.hs" @?= Just "/w/a/proj/../../other/lib/Lib.hs"
-    , testCase "a folder with the same start is not inside the project folder" $
-        pathThroughProject "/w/proj" "/w/project2/A.hs" @?= Just "/w/proj/../project2/A.hs"
-    , testCase "the path as the user wrote it comes first" $ do
-        relative <- breakpointPaths "/w/proj" "src/A.hs"
-        relative @?= ["/w/proj/src/A.hs"]
-        inside <- breakpointPaths "/w/proj" "/w/proj/src/A.hs"
-        inside @?= ["/w/proj/src/A.hs"]
-        outside <- breakpointPaths "/w/proj" "/w/lib/src/Lib.hs"
-        outside @?= ["/w/lib/src/Lib.hs", "/w/proj/../lib/src/Lib.hs"]
-    , testCase "which files are outside the project folder" $ do
-        outsideProject "/w/proj" "src/A.hs" @?= False
-        outsideProject "/w/proj" "/w/proj/src/A.hs" @?= False
-        outsideProject "/w/proj" "../lib/src/Lib.hs" @?= True
-        outsideProject "/w/proj" "/w/project2/A.hs" @?= True
-    , testCase "only a file outside the project folder has a hint" $ do
-        pathHint "/w/proj" "src/A.hs" @?= Nothing
-        pathHint "/w/proj" "/w/proj/src/A.hs" @?= Nothing
-        pathHint "/w/proj" "../lib/src/Lib.hs" @?= Just TryAbsolutePath
-        pathHint "/w/proj" "/w/lib/src/Lib.hs" @?= Just TryCabalProjectPath
     ]

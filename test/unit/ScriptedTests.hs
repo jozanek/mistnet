@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The core against a scripted DAP peer ("ScriptedPeer"). These tests need
@@ -210,6 +211,21 @@ scriptedTests =
           map statusAnswer (resultBreakpoints (scriptedResult scripted)) @?= [NoAnswer, CannotStop Nothing]
           -- mistnet sets no breakpoints together: hdb verified none.
           setRequests (scriptedRequests scripted) @?= [(Just lib, [6]), (Just lib, [2]), (Just through, [6]), (Just through, [2])]
+    , testGroup
+        "the paths of a breakpoint file, and its hint, when hdb verifies nothing"
+        [ testCase name $
+            withProject $ \root -> do
+              let base = takeDirectory root
+                  (file, paths, hint) = pathsAndHint base root
+                  spec = breakpointAt file 5
+                  script = startUp (map (const (on "setBreakpoints" [breakpointReply False])) paths) [Emit "terminated" Null] ++ [disconnected]
+              createDirectoryLink (base </> "lib") (base </> "link")
+              scripted <- runScripted root (\r -> r {requestBreakpoints = [spec]}) 1 script
+              scriptedReport scripted @?= []
+              setRequests (scriptedRequests scripted) @?= [(Just path, [5]) | path <- paths]
+              resultBreakpoints (scriptedResult scripted) @?= [BreakpointStatus spec (CannotStop hint)]
+        | (name, pathsAndHint) <- breakpointPathCases
+        ]
     , testCase "the last breakpoint at a place replaces the earlier ones" $
         withProject $ \root -> do
           answers <-
@@ -282,6 +298,36 @@ scriptedTests =
             -- and the third sets the new one in another file. In the same
             -- file, the new request alone would replace the old breakpoint.
             setRequests requests @?= [(Just main, [5]), (Just main, []), (Just lib, [9])]
+    , testCase "hdb refuses a breakpoint request during the set-up" $
+        withProject $ \root -> do
+          end <- endOfSetUp root [Refuse "no"]
+          end @?= RunEnded (EndFailed (ClientFailure (Failed "setBreakpoints" (Just "no"))))
+    , testCase "a terminated event during a breakpoint request of the set-up is a failed load" $
+        withProject $ \root -> do
+          end <-
+            endOfSetUp
+              root
+              [ Emit "output" (object ["category" .= String "console", "output" .= String "cannot load\n"])
+              , Emit "terminated" Null
+              ]
+          end @?= RunEnded (EndLoadFailed "cannot load\n")
+    , testCase "a reply to a breakpoint request that mistnet cannot read ends the set-up" $
+        withProject $ \root ->
+          endOfSetUp root [Respond (object [])] >>= \case
+            RunEnded (EndFailed (UnreadableReply "setBreakpoints" _)) -> pure ()
+            other -> assertFailure ("expected an unreadable reply, got " ++ show other)
+    , testCase "hdb refuses a breakpoint request of a session" $
+        withProject $ \root -> do
+          let script = atFirstStop root ++ [on "setBreakpoints" [Refuse "no"], disconnected]
+          withPeer script $ \peer -> do
+            sessions <- newSessionsWith (peerConnector peer) 600
+            flip finally (closeSessions sessions) $ do
+              _ <- startSession sessions (scriptedRequest root)
+              set <- setSessionBreakpoints sessions [inMain 5]
+              set @?= Reply root (Moved (OutcomeEnd (EndFailed (ClientFailure (Failed "setBreakpoints" (Just "no"))))) "")
+              after <- stepSession sessions ResumeContinue
+              after @?= NoSession ExitEnded
+            peerReport peer >>= (@?= [])
     , testCase "a session steps to the end of the program" $
         withProject $ \root -> do
           let script = atFirstStop root ++ [on "continue" [Respond Null, Emit "terminated" Null], disconnected]
@@ -356,6 +402,50 @@ setting :: [[Maybe Int]] -> [Step]
 setting replies = [on "setBreakpoints" [Respond (breakpointsReply some)] | some <- replies ++ together]
   where
     together = [concat replies | length replies > 1, any (any isJust) replies]
+
+-- | The files of breakpoints, each with its name in the tests. The function
+-- takes the folder that holds the project folder, and the project folder. It
+-- gives the file as the user writes it, the paths that mistnet tries in this
+-- order, and the hint. @link@ is a symbolic link to @lib@. mistnet tries
+-- paths of files that do not exist too.
+breakpointPathCases :: [(String, FilePath -> FilePath -> (FilePath, [FilePath], Maybe PathHint))]
+breakpointPathCases =
+  [ ("a relative path", \_ root -> ("src/A.hs", [root </> "src/A.hs"], Nothing))
+  , ("a relative path with ..", \_ root -> ("../lib/Lib.hs", [root </> "../lib/Lib.hs"], Just TryAbsolutePath))
+  , ("an absolute path inside the project folder", \_ root -> (root </> "src/A.hs", [root </> "src/A.hs"], Nothing))
+  ,
+    ( "an absolute path next to the project folder"
+    , \base root -> (base </> "lib/Lib.hs", [base </> "lib/Lib.hs", root </> "../lib/Lib.hs"], Just TryCabalProjectPath)
+    )
+  ,
+    ( "an absolute path further away"
+    , \base root ->
+        let other = takeDirectory base </> "mistnet-other/lib/Lib.hs"
+         in (other, [other, root </> "../../mistnet-other/lib/Lib.hs"], Just TryCabalProjectPath)
+    )
+  ,
+    ( "a folder with the same start as the project folder"
+    , \_ root -> (root ++ "2/A.hs", [root ++ "2/A.hs", root </> "../proj2/A.hs"], Just TryCabalProjectPath)
+    )
+  ,
+    ( "an absolute path behind a symbolic link"
+    , \base root ->
+        ( base </> "link/Lib.hs"
+        , [base </> "link/Lib.hs", base </> "lib/Lib.hs", root </> "../lib/Lib.hs"]
+        , Just TryCabalProjectPath
+        )
+    )
+  ]
+
+-- | The end of a run with one breakpoint, when hdb does these actions for
+-- its request. The program does not start, so mistnet sends no request after
+-- it.
+endOfSetUp :: FilePath -> [Action] -> IO SnapshotEnd
+endOfSetUp root actions = do
+  let script = init (startUp [on "setBreakpoints" actions] [])
+  scripted <- runScripted root (\r -> r {requestBreakpoints = [inMain 5]}) 1 script
+  scriptedReport scripted @?= []
+  pure (resultEnd (scriptedResult scripted))
 
 -- | A breakpoint in @app/Main.hs@.
 inMain :: Int -> BreakpointSpec
