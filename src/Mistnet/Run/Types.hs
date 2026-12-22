@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | The types of a debug run ("Mistnet.Run"): what a run takes, and what it
 -- gives. "Mistnet.Hdb.Dialect" and "Mistnet.Breakpoints" turn hdb's answers
 -- into these types.
