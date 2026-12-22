@@ -295,6 +295,7 @@ scriptedTests =
               after <- stepSession sessions ResumeContinue
               after @?= NoSession ExitEnded
             peerReport peer >>= (@?= [])
+    , testGroup "hdb goes away at a stop" (concatMap goneAtStop [lostConnection, endedDebugSession])
     , testCase "while the program runs, a session sends no request that needs a stop, and no disconnect" $
         withProject $ \root -> do
           -- No stop and no end: after the reply to configurationDone, the peer is silent.
@@ -311,6 +312,75 @@ scriptedTests =
               ended @?= Reply root (EndedOnRequest "")
             peerReport peer >>= (@?= [])
     ]
+
+-- | A way in which hdb goes away while mistnet waits for a reply.
+data Gone = Gone
+  { goneName :: String
+  , goneAction :: Action
+  , goneError :: ClientError
+  , goneAfter :: [Step]
+  -- ^ The requests that the peer still gets.
+  }
+
+lostConnection :: Gone
+lostConnection = Gone "the connection closes" Hangup (Closed ClosedByHdb) []
+
+-- | The connection stays open, so the peer would report a @continue@ here.
+endedDebugSession :: Gone
+endedDebugSession = Gone "hdb sends terminated" (Emit "terminated" Null) Ended [disconnected]
+
+-- | The run ends as failed, and the snapshot and the session say the same.
+goneAtStop :: Gone -> [TestTree]
+goneAtStop gone =
+  [ testCase (goneName gone <> ": a snapshot ends at stop limit " <> show limit) $
+      withProject $ \root -> do
+        scripted <-
+          runScripted root (\r -> r {requestExpressions = ["x", "y"]}) limit $
+            atFirstStop root ++ [evaluated, on "evaluate" [goneAction gone]] ++ goneAfter gone
+        scriptedReport scripted @?= []
+        resultStops (scriptedResult scripted) @?= [(firstStop root) {stopValues = values}]
+        resultEnd (scriptedResult scripted) @?= RunEnded end
+  | limit <- [1, 2]
+  ]
+    ++ [ testCase (goneName gone <> ": the start of a session") $
+          inSession (const (startUp [] [stopped] ++ lost)) $ \root sessions started -> do
+            started @?= Reply root (Started [] (OutcomeLastStop 1 (emptyStop root) end) "")
+            isOver sessions
+       , testCase (goneName gone <> ": a step of a session") $
+          inSession (\root -> atFirstStop root ++ [on "next" [Respond Null, stopped]] ++ lost) $ \root sessions _ -> do
+            moved <- stepSession sessions ResumeNext
+            moved @?= Reply root (Moved (OutcomeLastStop 2 (emptyStop root) end) "")
+            isOver sessions
+       , testCase (goneName gone <> ": an evaluation in a session keeps the values before it") $
+          inSession
+            (\root -> atFirstStop root ++ take 1 (stopSteps root) ++ [evaluated, on "evaluate" [goneAction gone]] ++ goneAfter gone)
+            $ \root sessions _ -> do
+              answer <- evaluateInSession sessions ["x", "y"]
+              answer @?= Reply root (EvaluatedLast values end "")
+              isOver sessions
+       , testCase (goneName gone <> ": an evaluation without expressions") $
+          inSession (\root -> atFirstStop root ++ lost) $ \root sessions _ -> do
+            answer <- evaluateInSession sessions []
+            answer @?= Reply root (EvaluatedLast [] end "")
+            isOver sessions
+       ]
+  where
+    failure = ClientFailure (goneError gone)
+    end = EndFailed failure
+    evaluated =
+      on "evaluate" [Respond (object ["result" .= String "3", "type" .= String "Int", "variablesReference" .= int 0])]
+    values = [("x", Typed "3" "Int"), ("y", CouldNotEvaluate failure)]
+    lost = on "stackTrace" [goneAction gone] : goneAfter gone
+    emptyStop root = (firstStop root) {stopFrames = [], stopLocals = [], stopProblems = [failure]}
+    isOver sessions = stepSession sessions ResumeContinue >>= (@?= NoSession ExitEnded)
+    inSession :: (FilePath -> Script) -> (FilePath -> Sessions -> Reply -> IO ()) -> IO ()
+    inSession script check =
+      withProject $ \root ->
+        withPeer (script root) $ \peer -> do
+          sessions <- newSessionsWith (peerConnector peer) 600
+          flip finally (closeSessions sessions) $
+            startSession sessions (scriptedRequest root) >>= check root sessions
+          peerReport peer >>= (@?= [])
 
 -- | The requests of a run before the program starts, in the order of
 -- mistnet: the breakpoint steps come between the exception breakpoints and

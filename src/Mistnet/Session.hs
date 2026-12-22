@@ -87,6 +87,9 @@ data Answer
     StartFailed Exit
   | Moved Outcome Text
   | Evaluated [(Text, Evaluation)]
+  | -- | The run failed during an evaluation, and the session is over. The
+    -- values are what mistnet got.
+    EvaluatedLast [(Text, Evaluation)] End Text
   | BreakpointsSet [BreakpointStatus]
   | -- | The call needs a stop, but the program runs.
     ProgramRuns
@@ -192,11 +195,16 @@ runSession connector idle req mailbox first = do
     -- Answer with what happened after a start or a step. Then wait for the
     -- next call, or end the session.
     answer run replyVar toAnswer outcome = case outcome of
-      OutcomeEnd _ -> endWith run replyVar (toAnswer outcome)
-      _ -> do
-        output <- newOutput run
-        send run replyVar (toAnswer outcome output)
-        loop run
+      OutcomeStop _ _ -> goOn
+      OutcomeRunning _ -> goOn
+      OutcomeLastStop {} -> end
+      OutcomeEnd _ -> end
+      where
+        end = endWith run replyVar (toAnswer outcome)
+        goOn = do
+          output <- newOutput run
+          send run replyVar (toAnswer outcome output)
+          loop run
 
     -- End the session. Its last answer has the output since the last
     -- answer.
@@ -214,10 +222,11 @@ runSession connector idle req mailbox first = do
         Just (command, replyVar) -> case command of
           Finish -> endWith run replyVar EndedOnRequest
           Step how -> stepRun run how >>= answer run replyVar Moved
-          Evaluate expressions -> do
-            values <- evaluateInRun run expressions
-            send run replyVar (maybe ProgramRuns Evaluated values)
-            loop run
+          Evaluate expressions ->
+            evaluateInRun run expressions >>= \case
+              Just (values, Nothing) -> send run replyVar (Evaluated values) >> loop run
+              Just (values, Just end) -> endWith run replyVar (EvaluatedLast values end)
+              Nothing -> send run replyVar ProgramRuns >> loop run
           Breakpoints specs ->
             setRunBreakpoints run specs >>= \case
               Just (Right statuses) -> send run replyVar (BreakpointsSet statuses) >> loop run

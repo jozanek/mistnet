@@ -97,6 +97,16 @@ renderTests =
           @?= "New program output:\n  done\n\nEnd: the program finished with exit code 0.\nThe session is over.\n"
         session (Started [] (OutcomeEnd (EndLoadFailed "Error: x")) "")
           @?= "End: hdb could not load the project. Its output:\n  Error: x\nThe session is over.\n"
+        let closed = ClientFailure (Closed ClosedByHdb)
+            lastStop = Stop "breakpoint" Nothing [] [] [] [closed]
+        session (Moved (OutcomeLastStop 2 lastStop (EndFailed closed)) "")
+          @?= "Stop 2: breakpoint\n  Stack: none\n  Locals: none\n  Problem: hdb closed the connection\n\n\
+              \End: mistnet failed: hdb closed the connection\nThe session is over.\n"
+        session (EvaluatedLast [("x", Typed "1" "Int"), ("y", CouldNotEvaluate closed)] (EndFailed closed) "")
+          @?= "Expressions:\n  x :: Int = 1\n  y: mistnet could not evaluate it: hdb closed the connection\n\
+              \End: mistnet failed: hdb closed the connection\nThe session is over.\n"
+        session (EvaluatedLast [] (EndFailed (ClientFailure Ended)) "")
+          @?= "End: mistnet failed: the debug session ended\nThe session is over.\n"
         session (EndedOnRequest "")
           @?= "End: mistnet ended the session. The program did not finish.\n"
         session (StartFailed (ExitFailed "hdb: permission denied"))

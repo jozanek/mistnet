@@ -8,6 +8,8 @@
 --
 -- * Let the program go on, evaluate and change the breakpoints only at a
 --   stop.
+-- * When the connection closes at a stop, or hdb ends the debug session
+--   there, the run ends as failed. 'phaseOf' has this rule.
 -- * Keep the files where hdb has breakpoints, to remove them later.
 -- * Send no @disconnect@ while the program runs, or when it did not start.
 --   'finishRun' says why.
@@ -150,11 +152,15 @@ stepRun run how =
     seconds = requestStopTimeout (runRequest run)
 
 -- | Evaluate the expressions in the top frame of the stop. 'Nothing' when
--- the program has no stop.
-evaluateInRun :: Run -> [Text] -> IO (Maybe [(Text, Evaluation)])
+-- the program has no stop. With an 'End', the run is over: the values are
+-- what mistnet got before.
+evaluateInRun :: Run -> [Text] -> IO (Maybe ([(Text, Evaluation)], Maybe End))
 evaluateInRun run expressions =
   phaseOf run >>= \case
-    AtStop client thread -> Just <$> evaluateAtStop client thread expressions
+    AtStop client thread -> do
+      values <- evaluateAtStop client thread expressions
+      Just . (values,) <$> endOf run
+    Over _ end -> pure (Just ([], Just end))
     _ -> pure Nothing
 
 -- | Replace all breakpoints at the stop. 'Nothing' when the program has no
@@ -173,6 +179,7 @@ setRunBreakpoints run specs =
         Left end -> do
           setPhase run (Over client end)
           pure (Just (Left end))
+    Over _ end -> pure (Just (Left end))
     _ -> pure Nothing
 
 -- | What the program wrote to stdout and stderr since the last call.
@@ -201,8 +208,30 @@ finishRun run = do
     NotStarted _ _ -> pure ()
   newOutput run
 
+-- | Where the program is now. A stop needs hdb: when the connection closed
+-- or the debug session ended since the program stopped, the run is over, and
+-- it failed. The program did not finish, because it was stopped.
 phaseOf :: Run -> IO Phase
-phaseOf run = statePhase <$> readIORef (runState run)
+phaseOf run = do
+  phase <- statePhase <$> readIORef (runState run)
+  case phase of
+    AtStop client _ ->
+      sessionOver client >>= \case
+        Nothing -> pure phase
+        Just err -> do
+          let over = Over client (EndFailed (ClientFailure err))
+          setPhase run over
+          pure over
+    _ -> pure phase
+
+-- | The end of the run, if it is over.
+endOf :: Run -> IO (Maybe End)
+endOf run =
+  phaseOf run >>= \case
+    NotStarted _ end -> pure (Just end)
+    Over _ end -> pure (Just end)
+    AtStop _ _ -> pure Nothing
+    Running _ -> pure Nothing
 
 clientOf :: Phase -> Maybe Client
 clientOf = \case
@@ -223,7 +252,7 @@ settle run client waited = case waited of
       stop <- inspectStop client (runRequest run) thread body
       stops <- (+ 1) . stateStops <$> readIORef (runState run)
       modifyIORef' (runState run) (\s -> s {statePhase = AtStop client thread, stateStops = stops})
-      pure (OutcomeStop stops stop)
+      maybe (OutcomeStop stops stop) (OutcomeLastStop stops stop) <$> endOf run
   Finished code -> end (EndFinished code)
   StillRunning seconds -> do
     setPhase run (Running client)

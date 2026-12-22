@@ -11,7 +11,6 @@ module Mistnet.Snapshot
   , runSnapshotWith
   ) where
 
-import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Mistnet.Run
 import Mistnet.Run.Types
@@ -68,16 +67,9 @@ runSnapshotWith connector req = withRun connector (snapshotRunRequest req) $ \ru
   where
     collect run stops outcome = case outcome of
       OutcomeStop n stop
-        | n >= snapshotStopLimit req -> pure (reverse (stop : stops), maybe StopLimit RunEnded (closedAt stop))
+        | n >= snapshotStopLimit req -> pure (reverse (stop : stops), StopLimit)
         | otherwise -> stepRun run ResumeContinue >>= collect run (stop : stops)
+      OutcomeLastStop _ stop end -> pure (reverse (stop : stops), RunEnded end)
       -- The program still runs.
       OutcomeRunning seconds -> pure (reverse stops, StopTimeout seconds)
       OutcomeEnd end -> pure (reverse stops, RunEnded end)
-
--- | The end of a run when the connection closed while mistnet looked at
--- the stop. Then the run failed, also at the stop limit: the stop does not
--- have all its data.
-closedAt :: Stop -> Maybe End
-closedAt stop = listToMaybe [EndFailed failure | failure@(ClientFailure (Closed _)) <- failures]
-  where
-    failures = stopProblems stop ++ [failure | (_, CouldNotEvaluate failure) <- stopValues stop]

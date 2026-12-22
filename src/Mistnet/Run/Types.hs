@@ -107,6 +107,9 @@ breakpointAt file line = BreakpointSpec file line Nothing Nothing
 data Outcome
   = -- | The program stopped. The number counts the stops of the run.
     OutcomeStop Int Stop
+  | -- | The program stopped, and then the run failed while mistnet looked at
+    -- the stop. The run is over. The stop has the data that mistnet got.
+    OutcomeLastStop Int Stop End
   | -- | No stop and no end within the stop timeout. The program still runs.
     OutcomeRunning Seconds
   | -- | The program finished, or the run failed. The run is over.

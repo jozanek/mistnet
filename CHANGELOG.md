@@ -1,5 +1,21 @@
 # Changelog for mistnet
 
+## Unreleased
+
+- When the connection to hdb closes at a stop, a debug session now ends at
+  once, and the text says `mistnet failed: hdb closed the connection`.
+  Before, `session_start` and `session_step` said that the session is open,
+  `session_evaluate` kept it open, and only the next step ended it. The
+  answer still has the stop, or the values, that mistnet got.
+- When hdb ends the debug session at a stop (a `terminated` event), the text
+  now says `mistnet failed: the debug session ended`, for `snapshot` and for
+  a session. The exit code of `mistnet snapshot` is 1. Before, the text said
+  that the program finished, or that mistnet ended the session after the
+  last stop, and the exit code was 0.
+- For code that imports the library: `Outcome` has the new constructor
+  `OutcomeLastStop`, `Answer` has `EvaluatedLast`, `evaluateInRun` also
+  gives the end of the run, and `Mistnet.Dap.Client` exports `sessionOver`.
+
 ## 0.3.0.0 (2026-12-20)
 
 It works with hdb 0.15.0.0 and GHC 9.14.1 only.

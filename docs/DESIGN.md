@@ -60,8 +60,9 @@ text output is in `Mistnet.Render`.
 
    Then `continue`, until the stop limit. A `stopped` event without a
    thread ID ends the run: mistnet needs the thread to look at the stop
-   and to go on. When the connection closes during the last stop, the
-   snapshot keeps the stop, but it ends as failed, not at the stop limit.
+   and to go on. When the connection closes at a stop, or hdb ends the
+   debug session there, the run ends as failed, also at the stop limit. It
+   keeps the stop with the data that mistnet got (see "A stop needs hdb").
 9. `disconnect`, with a wait of 2 seconds. After a stop timeout, skip it:
    the program still runs, and hdb cannot answer then. Also skip it when a
    step before 8 failed: the program did not start. hdb does not answer
@@ -105,7 +106,9 @@ the program runs.
 - **Evaluate:** `stackTrace`, then `evaluate` in the top frame. hdb gives
   the frames new IDs at each stop, also at each `stackTrace` request. An
   old ID gives no error, only "not in scope". So the session asks for the
-  stack at each call, and the agent never sees a frame ID.
+  stack at each call, and the agent never sees a frame ID. When hdb goes
+  away during the call, the answer has the values that mistnet got, and the
+  session ends.
 - **Breakpoints:** `setBreakpoints` with no breakpoints for each file that
   had breakpoints, then the new ones (as in step 6). Only at a stop: while
   the program runs, hdb does not answer `setBreakpoints`.
@@ -137,7 +140,8 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
 - **CLI:** `mistnet snapshot` prints the text on stdout. Exit codes: 0
   when the snapshot ran (also after a stop timeout), 1 when mistnet could
   not run the program (for example a compile error, or no hdb) or when the
-  connection to hdb closed, 2 for wrong input, 143 after SIGTERM.
+  connection to hdb closed or hdb ended the debug session at a stop, 2 for
+  wrong input, 143 after SIGTERM.
 - **MCP:** `mistnet mcp` runs an MCP server on stdio. The tool `snapshot`
   has the CLI options that an agent uses: `project`, `entry`, `args`,
   `breakpoints`, `exceptions` (`none`, `uncaught` or `all`),
@@ -169,6 +173,21 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
   stop, keep the files with breakpoints, and send no
   `disconnect` while the program runs or when it did not start. So the
   snapshot and the session follow the same rules.
+- **A stop needs hdb.** `Mistnet.Run` has one rule for a run at a stop: when
+  the connection closed, or hdb sent `terminated`, the run is over, and it
+  failed. The run asks the client (`sessionOver`) each time it reads its
+  phase (`phaseOf`). It does not search the failures of the requests: an
+  evaluation without expressions has no value that can hold a failure. An
+  `OutcomeLastStop` has the last stop and the end of the run. So
+  `OutcomeStop` always means that the run can go on, and the snapshot and
+  the session hear the same end.
+  A `terminated` event at a stop does not mean that the program finished:
+  the program was stopped. In the source of hdb 0.15.0.0, hdb sends it
+  during a request at a stop when its debugger thread died (`handleErrors`
+  in `Development.Debug.Adapter.Interface`). After a step, `terminated`
+  means that the program finished.
+  A request without a reply in time does not end the run: hdb can still
+  answer the next one.
 - **A run takes its DAP server as a parameter.** `withRun`,
   `runSnapshotWith` and `newSessionsWith` take a `Connector`: it gives
   the port of a DAP server, and cleans up after the run. The run itself

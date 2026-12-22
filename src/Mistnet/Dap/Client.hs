@@ -18,11 +18,13 @@ module Mistnet.Dap.Client
   , closeClient
   , request
   , disconnect
+  , sessionOver
   , nextEvent
   , outputSoFar
   , cradleErrorOutput
   ) where
 
+import Control.Applicative ((<|>))
 import Control.Concurrent
   ( MVar
   , ThreadId
@@ -236,7 +238,10 @@ exchange c seconds command arguments alsoEnd = do
   case sent of
     Left (e :: IOException) -> do
       atomically (modifyTVar' (clientPending c) (Map.delete seqNo))
-      pure (Left (Closed (SendFailed (tshow e))))
+      -- The connection is of no use now. If the reader saw it close before,
+      -- its reason stays, and the caller gets that reason.
+      markClosed c (SendFailed (tshow e))
+      atomically (closedError c)
     Right () -> do
       result <-
         timeout (seconds * 1000000) . atomically $
@@ -247,6 +252,15 @@ exchange c seconds command arguments alsoEnd = do
         Just (Right response)
           | responseSuccess response -> Right (responseBody response)
           | otherwise -> Left (Failed command (responseMessage response))
+
+-- | Why hdb can do no more requests, except @disconnect@: 'Closed' when the
+-- connection closed, or 'Ended' when hdb sent a @terminated@ event. 'Nothing'
+-- while the debug session goes on. This does not wait.
+sessionOver :: Client -> IO (Maybe ClientError)
+sessionOver c = atomically $ do
+  closed <- readTVar (clientClosed c)
+  ended <- readTVar (clientEnded c)
+  pure ((Closed <$> closed) <|> (Ended <$ guard ended))
 
 -- | Wait for the next event. Output events do not count: see 'outputSoFar'.
 nextEvent :: Client -> Seconds -> IO (Either ClientError Event)
