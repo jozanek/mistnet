@@ -1,3 +1,4 @@
+{-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TemplateHaskell #-}
@@ -9,6 +10,7 @@ module Mistnet.Mcp
   ( runMcpServer
   , mcpTools
   , handleTool
+  , toolOptions
   ) where
 
 import Control.Exception (finally)
@@ -78,12 +80,14 @@ handleTool sessions _ tool =
     Snapshot {project, entry, args, breakpoints, exceptions, expressions, stops, timeout} ->
       withRequest
         buildSnapshotRequest
-        (toolOptions project entry args breakpoints exceptions expressions timeout) {optionsStops = stops}
+        (toolOptions RunInput {project, entry, args, breakpoints, exceptions, expressions, timeout})
+          { optionsStops = stops
+          }
         (fmap renderSnapshot . runSnapshot)
-    SessionStart {project, entry, args, breakpoints, exceptions, expressions, timeout} ->
+    SessionStart input ->
       withRequest
         buildRunRequest
-        (toolOptions project entry args breakpoints exceptions expressions timeout)
+        (toolOptions input)
         (fmap renderSessionReply . startSession sessions)
     SessionStep {action} -> renderSessionReply <$> stepSession sessions (toResume action)
     SessionEvaluate {expressions} -> case fromMaybe [] expressions of
@@ -99,16 +103,9 @@ handleTool sessions _ tool =
     toResume Next = ResumeNext
     toResume StepIn = ResumeStepIn
 
-toolOptions ::
-  Maybe Text ->
-  Maybe Text ->
-  Maybe [Text] ->
-  Maybe [Text] ->
-  Maybe ExceptionChoice ->
-  Maybe [Text] ->
-  Maybe Int ->
-  Options
-toolOptions project entry args breakpoints exceptions expressions timeout =
+-- | The options for the input of a run. 'Snapshot' adds its stop limit.
+toolOptions :: RunInput -> Options
+toolOptions RunInput {project, entry, args, breakpoints, exceptions, expressions, timeout} =
   defaultOptions
     { optionsProject = T.unpack <$> project
     , optionsEntry = T.unpack <$> entry
