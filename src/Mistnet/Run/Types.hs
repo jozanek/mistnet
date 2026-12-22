@@ -1,8 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The types of a debug run ("Mistnet.Run"): what a run takes, and what it
--- gives. Also the functions that turn hdb's answers at a stop into these
--- types. Their comments give hdb's rules.
+-- gives. "Mistnet.Hdb.Dialect" and "Mistnet.Breakpoints" turn hdb's answers
+-- into these types.
 --
 -- A failure is a value ('Failure'), not a sentence. "Mistnet.Render" writes
 -- all text.
@@ -37,18 +37,11 @@ module Mistnet.Run.Types
 
     -- * How the program goes on
   , Resume (..)
-
-    -- * hdb's answers in mistnet's types
-  , fromStackFrame
-  , fromVariable
-  , fromEvaluateResult
   ) where
 
 import Data.Text (Text)
-import Data.Text qualified as T
 import Mistnet.Dap.Client (ClientError (..), CloseReason (..), ConnectError (..), Seconds)
 import Mistnet.Dap.Message (ExceptionInfo (..))
-import Mistnet.Dap.Message qualified as Dap
 
 -- | What a run needs to start. A snapshot adds its stop limit
 -- ("Mistnet.Snapshot"). A session has no stop limit.
@@ -255,41 +248,3 @@ data Resume
     -- that the line calls.
     ResumeStepIn
   deriving (Eq, Show)
-
-fromStackFrame :: Dap.StackFrame -> Frame
-fromStackFrame f =
-  Frame
-    { frameName = Dap.frameName f
-    , framePath = Dap.framePath f
-    , frameLine = Dap.frameLine f
-    , frameColumn = Dap.frameColumn f
-    }
-
--- | hdb marks a value that the program has not evaluated yet as lazy
--- (@presentationHint.lazy@), and sends @_@ as its value.
-fromVariable :: Dap.Variable -> Local
-fromVariable v =
-  Local
-    { localName = Dap.variableName v
-    , localType = Dap.variableType v
-    , localValue = if Dap.variableLazy v then Nothing else Just (Dap.variableValue v)
-    }
-
--- | hdb also answers with success when the evaluation fails, so only the
--- type and the reference tell the cases apart. When the evaluation threw,
--- hdb gives the type @SomeException@ and the reference 0. A value of type
--- @SomeException@ gets a new reference, because hdb can expand it. An
--- empty type means a GHC error, another abort, or no result. An error
--- reply from hdb becomes 'CouldNotEvaluate' in "Mistnet.Run".
---
--- hdb takes the references, the frame IDs and the breakpoint IDs from one
--- counter that starts at 0. So at most one reply in each hdb run has a
--- real reference 0. mistnet asks for the stack before it evaluates, so a
--- frame or a breakpoint usually takes it. At a stop without frames, with
--- no verified breakpoint, the first expandable result gets the 0. If it
--- has the type @SomeException@, it shows as thrown.
-fromEvaluateResult :: Dap.EvaluateResult -> Evaluation
-fromEvaluateResult (Dap.EvaluateResult value valueType reference) = case valueType of
-  Just "SomeException" | reference == 0 -> Threw value
-  Just t | not (T.null t) -> Typed value t
-  _ -> Untyped value

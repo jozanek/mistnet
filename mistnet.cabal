@@ -41,6 +41,7 @@ library
                     Mistnet.Dap.Framing
                     Mistnet.Dap.Message
                     Mistnet.Hdb
+                    Mistnet.Hdb.Dialect
                     Mistnet.Mcp
                     Mistnet.Mcp.Tool
                     Mistnet.Options

@@ -3,7 +3,19 @@
 -- | The core against a scripted DAP peer ("ScriptedPeer"). These tests need
 -- no hdb. They cover paths that real hdb does not take on request, and they
 -- check which requests mistnet sends, for a snapshot and for a session.
-module ScriptedTests (scriptedTests) where
+--
+-- Other test modules use the helpers to run scripts of their own.
+module ScriptedTests
+  ( scriptedTests
+
+    -- * Helpers
+  , Scripted (..)
+  , runScripted
+  , withProject
+  , atFirstStop
+  , disconnected
+  , int
+  ) where
 
 import Control.Exception (finally)
 import Data.Aeson (FromJSON, Key, Value (..), object, withObject, (.:), (.=))

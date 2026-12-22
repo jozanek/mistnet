@@ -17,14 +17,16 @@ main =
     ( testGroup
         "unit"
         [ breakpointTests
-        , conventionTests
+        , scripted conventionTests
         , framingTests
-        , hdbErrorTests
+        , scripted hdbErrorTests
         , mcpArgumentTests
         , messageTests
         , optionsTests
         , renderTests
-        , -- A wrong script must fail, not wait for the long timeouts of the core.
-          localOption (mkTimeout 15000000) scriptedTests
+        , scripted scriptedTests
         ]
     )
+  where
+    -- A wrong script must fail, not wait for the long timeouts of the core.
+    scripted = localOption (mkTimeout 15000000)
