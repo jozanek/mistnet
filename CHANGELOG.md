@@ -1,5 +1,11 @@
 # Changelog for mistnet
 
+## Unreleased
+
+- For code that imports the library: `SessionStart` in `Mistnet.Mcp.Tool`
+  now holds a `RunInput`, a new record with the same seven fields. Before,
+  it had the fields itself. `Mistnet.Mcp` now exports `toolOptions`.
+
 ## 0.3.0.0 (2026-12-20)
 
 It works with hdb 0.15.0.0 and GHC 9.14.1 only.

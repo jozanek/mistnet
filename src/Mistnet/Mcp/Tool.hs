@@ -24,10 +24,10 @@ data StepChoice = Continue | Next | StepIn
   deriving (Eq, Show)
 
 -- | The input that starts a run: the fields of @session_start@. The library
--- makes a flat input schema from the record. @snapshot@ also has @stops@, and
--- a constructor cannot have a record and one more field, so 'Snapshot' lists
--- the fields again. The fields are strict, so that a 'RunInput' without one
--- of them does not compile.
+-- makes a flat input schema from the record. @snapshot@ also has @stops@.
+-- With @stops@ next to the record, the schema would be nested, so 'Snapshot'
+-- lists the fields again. The fields are strict, so that a 'RunInput' without
+-- one of them does not compile.
 data RunInput = RunInput
   { project :: !(Maybe Text)
   , entry :: !(Maybe Text)
