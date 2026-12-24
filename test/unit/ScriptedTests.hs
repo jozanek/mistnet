@@ -343,26 +343,26 @@ goneAtStop gone =
   | limit <- [1, 2]
   ]
     ++ [ testCase (goneName gone <> ": the start of a session") $
-          inSession (const (startUp [] [stopped] ++ lost)) $ \root sessions started -> do
-            started @?= Reply root (Started [] (OutcomeLastStop 1 (emptyStop root) end) "")
-            isOver sessions
+           inSession (const (startUp [] [stopped] ++ lost)) $ \root sessions started -> do
+             started @?= Reply root (Started [] (OutcomeLastStop 1 (emptyStop root) end) "")
+             isOver sessions
        , testCase (goneName gone <> ": a step of a session") $
-          inSession (\root -> atFirstStop root ++ [on "next" [Respond Null, stopped]] ++ lost) $ \root sessions _ -> do
-            moved <- stepSession sessions ResumeNext
-            moved @?= Reply root (Moved (OutcomeLastStop 2 (emptyStop root) end) "")
-            isOver sessions
-       , testCase (goneName gone <> ": an evaluation in a session keeps the values before it") $
-          inSession
-            (\root -> atFirstStop root ++ take 1 (stopSteps root) ++ [evaluated, on "evaluate" [goneAction gone]] ++ goneAfter gone)
-            $ \root sessions _ -> do
-              answer <- evaluateInSession sessions ["x", "y"]
-              answer @?= Reply root (EvaluatedLast values end "")
-              isOver sessions
+           inSession (\root -> atFirstStop root ++ [on "next" [Respond Null, stopped]] ++ lost) $ \root sessions _ -> do
+             moved <- stepSession sessions ResumeNext
+             moved @?= Reply root (Moved (OutcomeLastStop 2 (emptyStop root) end) "")
+             isOver sessions
+       , testCase (goneName gone <> ": an evaluation in a session keeps the values before it")
+           $ inSession
+             (\root -> atFirstStop root ++ take 1 (stopSteps root) ++ [evaluated, on "evaluate" [goneAction gone]] ++ goneAfter gone)
+           $ \root sessions _ -> do
+             answer <- evaluateInSession sessions ["x", "y"]
+             answer @?= Reply root (EvaluatedLast values end "")
+             isOver sessions
        , testCase (goneName gone <> ": an evaluation without expressions") $
-          inSession (\root -> atFirstStop root ++ lost) $ \root sessions _ -> do
-            answer <- evaluateInSession sessions []
-            answer @?= Reply root (EvaluatedLast [] end "")
-            isOver sessions
+           inSession (\root -> atFirstStop root ++ lost) $ \root sessions _ -> do
+             answer <- evaluateInSession sessions []
+             answer @?= Reply root (EvaluatedLast [] end "")
+             isOver sessions
        ]
   where
     failure = ClientFailure (goneError gone)
