@@ -80,8 +80,10 @@ handleTool sessions _ tool =
     Snapshot {project, entry, args, breakpoints, exceptions, expressions, stops, timeout} ->
       withRequest
         buildSnapshotRequest
-        (toolOptions RunInput {project, entry, args, breakpoints, exceptions, expressions, timeout})
-          { optionsStops = stops
+        SnapshotOptions
+          { snapshotRunOptions =
+              toolOptions RunInput {project, entry, args, breakpoints, exceptions, expressions, timeout}
+          , snapshotStops = stops
           }
         (fmap renderSnapshot . runSnapshot)
     SessionStart input ->
@@ -104,9 +106,9 @@ handleTool sessions _ tool =
     toResume StepIn = ResumeStepIn
 
 -- | The options for the input of a run. 'Snapshot' adds its stop limit.
-toolOptions :: RunInput -> Options
+toolOptions :: RunInput -> RunOptions
 toolOptions RunInput {project, entry, args, breakpoints, exceptions, expressions, timeout} =
-  defaultOptions
+  defaultRunOptions
     { optionsProject = T.unpack <$> project
     , optionsEntry = T.unpack <$> entry
     , optionsArgs = fromMaybe [] args

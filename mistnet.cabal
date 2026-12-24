@@ -99,6 +99,7 @@ test-suite unit
                     filepath,
                     mcp-server,
                     network,
+                    optparse-applicative,
                     tasty,
                     tasty-golden,
                     tasty-hunit,

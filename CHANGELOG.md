@@ -5,6 +5,11 @@
 - For code that imports the library: `SessionStart` in `Mistnet.Mcp.Tool`
   now holds a `RunInput`, a new record with the same seven fields. Before,
   it had the fields itself. `Mistnet.Mcp` now exports `toolOptions`.
+- For code that imports the library: `Options` in `Mistnet.Options` is now
+  `RunOptions`, without the stop limit, and `defaultOptions` is
+  `defaultRunOptions`. The new `SnapshotOptions` holds a `RunOptions` and
+  the stop limit. `buildSnapshotRequest` and `SnapshotCommand` take it, and
+  `buildRunRequest` takes a `RunOptions`.
 
 ## 0.3.0.0 (2026-12-20)
 

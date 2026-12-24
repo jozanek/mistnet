@@ -12,7 +12,7 @@ import Data.Text qualified as T
 import MCP.Server
 import Mistnet.Mcp (mcpTools, toolOptions)
 import Mistnet.Mcp.Tool (ExceptionChoice (..), RunInput (..))
-import Mistnet.Options (Options (..), defaultOptions)
+import Mistnet.Options (RunOptions (..), defaultRunOptions)
 import Mistnet.Run.Types (ExceptionStops (..))
 import Mistnet.Session (newSessions)
 import Test.Tasty (TestTree, testGroup)
@@ -33,7 +33,7 @@ mcpArgumentTests =
             , expressions = Just ["an expression"]
             , timeout = Just 7
             }
-          @?= defaultOptions
+          @?= defaultRunOptions
             { optionsProject = Just "the project"
             , optionsEntry = Just "the entry"
             , optionsArgs = ["an argument"]

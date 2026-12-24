@@ -129,10 +129,12 @@ the program runs.
 
 ## Interfaces
 
-Both interfaces turn their input into `Mistnet.Options`, and
-`buildRunRequest` checks it. `buildSnapshotRequest` also checks the stop
-limit. So they accept the same input and give the same error messages. A
-breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
+Both interfaces turn their input into the types of `Mistnet.Options`. A
+session start has `RunOptions`, and `buildRunRequest` checks them. A
+snapshot has `SnapshotOptions`: `RunOptions` and the stop limit, and
+`buildSnapshotRequest` checks both. So the interfaces accept the same input
+and give the same error messages. A breakpoint is text in both:
+`FILE:LINE [skip N] [if CONDITION]`.
 
 - **CLI:** `mistnet snapshot` prints the text on stdout. Exit codes: 0
   when the snapshot ran (also after a stop timeout), 1 when mistnet could
