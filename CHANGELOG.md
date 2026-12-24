@@ -23,6 +23,9 @@
   gives the end of the run. `End` has `EndThrew` and `EndAborted`, and
   `EndFinished` has no exit code. `replaceBreakpoints` gives a `Failure`.
   `Mistnet.Dap.Client` exports `sessionOver` and `exitCode`.
+- For code that imports the library: `SessionStart` in `Mistnet.Mcp.Tool`
+  now holds a `RunInput`, a new record with the same seven fields. Before,
+  it had the fields itself. `Mistnet.Mcp` now exports `toolOptions`.
 
 ## 0.3.0.0 (2026-12-20)
 

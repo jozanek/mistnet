@@ -1,7 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Arguments of the wrong type. The tool reads its arguments before it
--- starts hdb, so these tests need no hdb.
+-- | The arguments of the MCP tools: their options, and arguments of the
+-- wrong type. The tool reads its arguments before it starts hdb, so these
+-- tests need no hdb.
 module McpArgumentTests (mcpArgumentTests) where
 
 import Data.Aeson (Value, object, toJSON, (.=))
@@ -9,7 +10,10 @@ import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import MCP.Server
-import Mistnet.Mcp (mcpTools)
+import Mistnet.Mcp (mcpTools, toolOptions)
+import Mistnet.Mcp.Tool (ExceptionChoice (..), RunInput (..))
+import Mistnet.Options (Options (..), defaultOptions)
+import Mistnet.Run.Types (ExceptionStops (..))
 import Mistnet.Session (newSessions)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
@@ -18,7 +22,27 @@ mcpArgumentTests :: TestTree
 mcpArgumentTests =
   testGroup
     "MCP arguments"
-    [ testCase "an array for an integer" $
+    [ testCase "each field of the input goes to its own option" $
+        toolOptions
+          RunInput
+            { project = Just "the project"
+            , entry = Just "the entry"
+            , args = Just ["an argument"]
+            , breakpoints = Just ["a breakpoint"]
+            , exceptions = Just Uncaught
+            , expressions = Just ["an expression"]
+            , timeout = Just 7
+            }
+          @?= defaultOptions
+            { optionsProject = Just "the project"
+            , optionsEntry = Just "the entry"
+            , optionsArgs = ["an argument"]
+            , optionsBreakpoints = ["a breakpoint"]
+            , optionsExceptions = UncaughtExceptions
+            , optionsExpressions = ["an expression"]
+            , optionsTimeout = Just 7
+            }
+    , testCase "an array for an integer" $
         call [("stops", toJSON [1 :: Int])]
           >>= expectToolError "mistnet: the argument stops must be an integer, not [1]"
     , testCase "the text of a JSON array for a choice" $

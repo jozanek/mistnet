@@ -1,9 +1,12 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+
 -- | The tools of the MCP server, and their descriptions.
 --
 -- They are in their own module, because a Template Haskell splice cannot
 -- use names from its own module.
 module Mistnet.Mcp.Tool
   ( Tool (..)
+  , RunInput (..)
   , ExceptionChoice (..)
   , StepChoice (..)
   , toolDescriptions
@@ -20,6 +23,22 @@ data ExceptionChoice = None | Uncaught | All
 data StepChoice = Continue | Next | StepIn
   deriving (Eq, Show)
 
+-- | The input that starts a run: the fields of @session_start@. The library
+-- makes a flat input schema from the record. @snapshot@ also has @stops@.
+-- With @stops@ next to the record, the schema would be nested, so 'Snapshot'
+-- lists the fields again. The fields are strict, so that a 'RunInput' without
+-- one of them does not compile.
+data RunInput = RunInput
+  { project :: !(Maybe Text)
+  , entry :: !(Maybe Text)
+  , args :: !(Maybe [Text])
+  , breakpoints :: !(Maybe [Text])
+  , exceptions :: !(Maybe ExceptionChoice)
+  , expressions :: !(Maybe [Text])
+  , timeout :: !(Maybe Int)
+  }
+  deriving (Eq, Show)
+
 -- | The tools. Each constructor is a tool. The fields of @snapshot@ are the
 -- options of the CLI command @mistnet snapshot@ that an agent uses. The
 -- session tools exist only in the MCP server.
@@ -34,15 +53,7 @@ data Tool
       , stops :: Maybe Int
       , timeout :: Maybe Int
       }
-  | SessionStart
-      { project :: Maybe Text
-      , entry :: Maybe Text
-      , args :: Maybe [Text]
-      , breakpoints :: Maybe [Text]
-      , exceptions :: Maybe ExceptionChoice
-      , expressions :: Maybe [Text]
-      , timeout :: Maybe Int
-      }
+  | SessionStart RunInput
   | SessionStep {action :: StepChoice}
   | SessionEvaluate {expressions :: Maybe [Text]}
   | SessionBreakpoints {breakpoints :: Maybe [Text]}
