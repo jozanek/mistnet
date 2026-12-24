@@ -118,21 +118,19 @@ noBreakpointFiles = BreakpointFiles []
 -- | Replace all breakpoints in hdb: remove the breakpoints of the files in
 -- 'BreakpointFiles', and set the breakpoints of the specs. The result has
 -- the state of each spec, in the order of the specs, and the files where
--- hdb has breakpoints now. The first function says how a failed request
--- ends the run. Call this only when hdb can answer, not while the program
--- runs.
+-- hdb has breakpoints now. The caller decides how a failure ends the run.
+-- Call this only when hdb can answer, not while the program runs.
 replaceBreakpoints ::
-  (ClientError -> End) ->
   Client ->
   -- | The real path of the project folder.
   FilePath ->
   BreakpointFiles ->
   [BreakpointSpec] ->
-  IO (Either End ([BreakpointStatus], BreakpointFiles))
-replaceBreakpoints toEnd client root (BreakpointFiles old) specs = runExceptT $ do
+  IO (Either Failure ([BreakpointStatus], BreakpointFiles))
+replaceBreakpoints client root (BreakpointFiles old) specs = runExceptT $ do
   forM_ old $ \path ->
-    withExceptT toEnd (ExceptT (request client replyTimeout "setBreakpoints" (setBreakpointsArguments path [])))
-  (statuses, files) <- setAll toEnd client root specs
+    withExceptT ClientFailure (ExceptT (request client replyTimeout "setBreakpoints" (setBreakpointsArguments path [])))
+  (statuses, files) <- setAll client root specs
   pure (statuses, BreakpointFiles files)
 
 -- | Set the breakpoints. For each file: one request for each breakpoint
@@ -140,9 +138,8 @@ replaceBreakpoints toEnd client root (BreakpointFiles old) specs = runExceptT $ 
 -- each request replaces the one before. One breakpoint needs one request. The
 -- result has the state of each spec, and the paths of the files where hdb has
 -- breakpoints now.
-setAll ::
-  (ClientError -> End) -> Client -> FilePath -> [BreakpointSpec] -> ExceptT End IO ([BreakpointStatus], [FilePath])
-setAll toEnd client root specs = do
+setAll :: Client -> FilePath -> [BreakpointSpec] -> ExceptT Failure IO ([BreakpointStatus], [FilePath])
+setAll client root specs = do
   keyed <- liftIO $ forM (zip [0 :: Int ..] specs) $ \(i, spec) -> do
     real <- canonicalizePath (root </> breakpointFile spec)
     pure (real, [(i, spec)])
@@ -166,15 +163,15 @@ setAll toEnd client root specs = do
     pure (zipWith status entries (markReplaced (zipWith answer fileSpecs replies)), used)
   pure (map snd (sortOn fst (concatMap fst answers)), mapMaybe snd answers)
   where
-    send :: FilePath -> [BreakpointSpec] -> ExceptT End IO [BreakpointResult]
+    send :: FilePath -> [BreakpointSpec] -> ExceptT Failure IO [BreakpointResult]
     send path some = do
       body <-
-        withExceptT toEnd
+        withExceptT ClientFailure
           $ ExceptT
           $ request client replyTimeout "setBreakpoints"
           $ setBreakpointsArguments path some
       either
-        (throwE . EndFailed . UnreadableReply "setBreakpoints" . T.pack)
+        (throwE . UnreadableReply "setBreakpoints" . T.pack)
         pure
         (fieldOf "breakpoints" body)
     -- hdb compares paths as text (hdb issue #422). So try each form of the

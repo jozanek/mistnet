@@ -99,7 +99,7 @@ sessionStartDescription =
     , "look at the values with session_evaluate, replace the breakpoint with one that has the condition"
     , "(session_breakpoints), and continue with session_step."
     , "\n\nThere is one session at a time: a new session_start ends the open session."
-    , "A session ends after 10 minutes without a call, and when the program finishes."
+    , "A session ends after 10 minutes without a call, and when the program or hdb ends it."
     , "The program runs only once in a session: to see an earlier place again, start a new session."
     ]
 
@@ -123,6 +123,8 @@ sessionEvaluateDescription =
     [ "Evaluate Haskell expressions at the current stop of the session, in its scope."
     , "Only the variables that the code at the stop uses are in scope."
     , "An evaluation forces lazy values. If it throws an exception, the result shows the exception."
+    , "But if a String throws in the middle, for example show xs for a list with an element that throws,"
+    , "hdb ends the debug session. Then start a new session, and evaluate a smaller part of the value."
     , "A value with a constructor shows only its outer constructor: to see the whole value,"
     , "ask for show EXPR, for example \"show total\"."
     ]
@@ -168,6 +170,8 @@ snapshotDescription =
     , "\"all\" stops at every exception."
     , "\n\nexpressions: Haskell expressions, evaluated at each stop in its scope."
     , "An evaluation forces lazy values. If it throws an exception, the result shows the exception."
+    , "But if a String throws in the middle, for example show xs for a list with an element that throws,"
+    , "hdb ends the debug session. Then evaluate a smaller part of the value."
     , "\n\nAt a breakpoint, only the variables that the code at that line uses are in scope."
     , "In the result, _ is a value that the program has not evaluated yet:"
     , "ask for it as an expression to see it."

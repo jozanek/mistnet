@@ -8,6 +8,10 @@
 --
 -- * Let the program go on, evaluate and change the breakpoints only at a
 --   stop.
+-- * A stop needs hdb: when the connection closes at a stop, or hdb ends the
+--   debug session there, the run is over. 'phaseOf' looks for this.
+-- * A run that started ends in one place, 'endRun'. It decides how the run
+--   ended, also when the program ended.
 -- * Keep the files where hdb has breakpoints, to remove them later.
 -- * Send no @disconnect@ while the program runs, or when it did not start.
 --   'finishRun' says why.
@@ -30,7 +34,7 @@ module Mistnet.Run
 
 import Control.Exception (bracket, finally)
 import Control.Monad (forM, void)
-import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
 import Data.Aeson (Value (Null), object, (.=))
 import Data.Either (fromRight, lefts)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
@@ -77,7 +81,8 @@ data Phase
     AtStop Client Int
   | -- | No stop and no end within the stop timeout: the program runs.
     Running Client
-  | -- | The program finished, or the run failed after the start.
+  | -- | The program ended, or the run failed after the start. mistnet has
+    -- sent @disconnect@ ('endRun').
     Over Client End
 
 -- | The real path of the project folder.
@@ -150,11 +155,15 @@ stepRun run how =
     seconds = requestStopTimeout (runRequest run)
 
 -- | Evaluate the expressions in the top frame of the stop. 'Nothing' when
--- the program has no stop.
-evaluateInRun :: Run -> [Text] -> IO (Maybe [(Text, Evaluation)])
+-- the program has no stop. With an 'End', the run is over: the values are
+-- what mistnet got before.
+evaluateInRun :: Run -> [Text] -> IO (Maybe ([(Text, Evaluation)], Maybe End))
 evaluateInRun run expressions =
   phaseOf run >>= \case
-    AtStop client thread -> Just <$> evaluateAtStop client thread expressions
+    AtStop client thread -> do
+      values <- evaluateAtStop client thread expressions
+      Just . (values,) <$> endOf run
+    Over _ end -> pure (Just ([], Just end))
     _ -> pure Nothing
 
 -- | Replace all breakpoints at the stop. 'Nothing' when the program has no
@@ -165,20 +174,19 @@ setRunBreakpoints run specs =
   phaseOf run >>= \case
     AtStop client _ -> do
       old <- stateFiles <$> readIORef (runState run)
-      replaced <- replaceBreakpoints (EndFailed . ClientFailure) client (runRoot run) old specs
+      replaced <- replaceBreakpoints client (runRoot run) old specs
       case replaced of
         Right (statuses, files) -> do
           modifyIORef' (runState run) (\s -> s {stateFiles = files})
           pure (Just (Right statuses))
-        Left end -> do
-          setPhase run (Over client end)
-          pure (Just (Left end))
+        Left failure -> Just . Left <$> endRun run client failure
+    Over _ end -> pure (Just (Left end))
     _ -> pure Nothing
 
 -- | What the program wrote to stdout and stderr since the last call.
 newOutput :: Run -> IO Text
 newOutput run = do
-  phase <- phaseOf run
+  phase <- statePhase <$> readIORef (runState run)
   case clientOf phase of
     Nothing -> pure ""
     Just client -> do
@@ -194,15 +202,64 @@ finishRun :: Run -> IO Text
 finishRun run = do
   phaseOf run >>= \case
     AtStop client _ -> disconnect client
-    Over client _ -> disconnect client
+    -- 'endRun' has sent it.
+    Over _ _ -> pure ()
     -- hdb does not answer while the program runs, while it loads the
     -- project, or after a compile error. Stopping hdb ends the run.
     Running _ -> pure ()
     NotStarted _ _ -> pure ()
   newOutput run
 
+-- | Where the program is now. A stop needs hdb: when the connection closed
+-- or the debug session ended since the program stopped, the run is over.
 phaseOf :: Run -> IO Phase
-phaseOf run = statePhase <$> readIORef (runState run)
+phaseOf run = do
+  phase <- statePhase <$> readIORef (runState run)
+  case phase of
+    AtStop client _ ->
+      sessionOver client >>= \case
+        Nothing -> pure phase
+        Just err -> Over client <$> endRun run client (ClientFailure err)
+    _ -> pure phase
+
+-- | The run is over: decide how it ended, and keep it. The failure is what
+-- mistnet saw. When hdb ended the debug session, hdb knows more, so its
+-- word counts. hdb 0.15.0.0 sends @terminated@ in two cases:
+--
+-- * The program ended. Then hdb sends an @exited@ event just after it.
+-- * hdb's own debugger thread died, for example when a value threw while hdb
+--   read it. Then hdb sends no @exited@ event.
+--
+-- hdb sends both events before it reads the next request. So the reply to
+-- @disconnect@ shows that no @exited@ event will come.
+endRun :: Run -> Client -> Failure -> IO End
+endRun run client failure = do
+  -- Ask before the disconnect: that also ends the debug session.
+  over <- sessionOver client
+  disconnect client
+  end <- if over == Just Ended then endByHdb client else pure (EndFailed failure)
+  setPhase run (Over client end)
+  pure end
+
+-- | How the run ended, when hdb ended the debug session. The codes are
+-- hdb's own, not the exit codes of the program: 0 when @main@ returned, 42
+-- when the program threw an exception, also for @exitWith@, and 43 when hdb
+-- could not run the program.
+endByHdb :: Client -> IO End
+endByHdb client =
+  exitCode client >>= \case
+    Just 0 -> pure EndFinished
+    Just 42 -> pure EndThrew
+    _ -> EndAborted . last . ("" :) <$> hdbMessages client
+
+-- | The end of the run, if it is over.
+endOf :: Run -> IO (Maybe End)
+endOf run =
+  phaseOf run >>= \case
+    NotStarted _ end -> pure (Just end)
+    Over _ end -> pure (Just end)
+    AtStop _ _ -> pure Nothing
+    Running _ -> pure Nothing
 
 clientOf :: Phase -> Maybe Client
 clientOf = \case
@@ -218,19 +275,16 @@ setPhase run phase = modifyIORef' (runState run) (\s -> s {statePhase = phase})
 settle :: Run -> Client -> Wait -> IO Outcome
 settle run client waited = case waited of
   Stopped body -> case stoppedThreadId body of
-    Nothing -> end (EndFailed NoThread)
+    Nothing -> OutcomeEnd <$> endRun run client NoThread
     Just thread -> do
       stop <- inspectStop client (runRequest run) thread body
       stops <- (+ 1) . stateStops <$> readIORef (runState run)
       modifyIORef' (runState run) (\s -> s {statePhase = AtStop client thread, stateStops = stops})
-      pure (OutcomeStop stops stop)
-  Finished code -> end (EndFinished code)
+      maybe (OutcomeStop stops stop) (OutcomeLastStop stops stop) <$> endOf run
   StillRunning seconds -> do
     setPhase run (Running client)
     pure (OutcomeRunning seconds)
-  WaitFailed e -> end e
-  where
-    end e = setPhase run (Over client e) >> pure (OutcomeEnd e)
+  NoStop failure -> OutcomeEnd <$> endRun run client failure
 
 -- | What the program wrote to stdout and stderr so far.
 programOutput :: Client -> IO Text
@@ -242,18 +296,20 @@ programOutput client = do
 -- comes with its own text.
 withHdbOutput :: Client -> End -> IO End
 withHdbOutput client (EndLoadFailed given)
-  | T.null given = do
-      output <- outputSoFar client
-      -- Leave out the long list of GHC flags that hdb prints first.
-      pure
-        $ EndLoadFailed
-        $ T.concat
-          [ outputLineText line
-          | line <- output
-          , not (isProgramOutput line)
-          , not ("libdir:" `T.isPrefixOf` outputLineText line)
-          ]
+  | T.null given = EndLoadFailed . T.concat <$> hdbMessages client
 withHdbOutput _ end = pure end
+
+-- | hdb's own messages so far, oldest first, without the long list of GHC
+-- flags that hdb prints first.
+hdbMessages :: Client -> IO [Text]
+hdbMessages client = do
+  output <- outputSoFar client
+  pure
+    [ outputLineText line
+    | line <- output
+    , not (isProgramOutput line)
+    , not ("libdir:" `T.isPrefixOf` outputLineText line)
+    ]
 
 isProgramOutput :: OutputLine -> Bool
 isProgramOutput line = outputLineCategory line `elem` [Just "stdout", Just "stderr"]
@@ -271,13 +327,16 @@ setUp client req = runExceptT $ do
       $ request client loadTime "setExceptionBreakpoints"
       $ object ["filters" .= exceptionFilters (requestExceptionStops req)]
   set <-
-    ExceptT (replaceBreakpoints setUpEnd client (requestProjectRoot req) noBreakpointFiles (requestBreakpoints req))
+    withExceptT breakpointsEnd $
+      ExceptT (replaceBreakpoints client (requestProjectRoot req) noBreakpointFiles (requestBreakpoints req))
   _ <- dap setUpEnd (request client replyTimeout "configurationDone" Null)
   pure set
   where
     loadTime = requestLoadTimeout req
     loadEnd (NoReply _ _) = EndFailed (LoadTimeout loadTime)
     loadEnd err = setUpEnd err
+    breakpointsEnd (ClientFailure err) = setUpEnd err
+    breakpointsEnd failure = EndFailed failure
     waitForInitialized = do
       event <- dap setUpEnd (nextEvent client loadTime)
       case eventName event of
@@ -299,10 +358,11 @@ dap toEnd action = ExceptT (either (Left . toEnd) Right <$> action)
 -- | What happened while mistnet waited for a stop.
 data Wait
   = Stopped StoppedBody
-  | Finished (Maybe Int)
   | -- | No stop and no end within the timeout.
     StillRunning Seconds
-  | WaitFailed End
+  | -- | No stop will come: the debug session ended, or the wait failed.
+    -- 'endRun' decides how the run ended.
+    NoStop Failure
 
 -- | Let the program go on from a stop of the thread, and wait for the next
 -- stop or the end within the timeout.
@@ -310,9 +370,7 @@ resume :: Client -> Seconds -> Resume -> Int -> IO Wait
 resume client seconds how thread = do
   sent <- request client replyTimeout command (object ["threadId" .= thread])
   case sent of
-    -- The program ended at once. The terminated event waits in the queue.
-    Left Ended -> waitForStop client seconds
-    Left err -> pure (WaitFailed (EndFailed (ClientFailure err)))
+    Left err -> pure (NoStop (ClientFailure err))
     Right _ -> waitForStop client seconds
   where
     command = case how of
@@ -330,31 +388,29 @@ evaluateAtStop client thread expressions = do
     Left problem -> pure [(expression, CouldNotEvaluate problem) | expression <- expressions]
     Right list -> evaluateAll client (Dap.frameId <$> listToMaybe list) expressions
 
--- | Wait for a stop or for the end of the program. Other events do not
--- count, and they do not extend the timeout.
+-- | Wait for a stop or for the end of the debug session: a @terminated@ or
+-- an @exited@ event, in any order. Other events do not count, and they do
+-- not extend the timeout.
 waitForStop :: Client -> Seconds -> IO Wait
 waitForStop client seconds = do
   deadline <- (+ fromIntegral seconds) <$> getMonotonicTime
-  let loop exitCode = do
+  let loop = do
         now <- getMonotonicTime
         if now >= deadline
-          then pure (timedOut exitCode)
+          then pure (StillRunning seconds)
           else do
             event <- nextEvent client (max 1 (ceiling (deadline - now)))
             case event of
-              Left (NoEvent _) -> pure (timedOut exitCode)
-              Left err -> pure (WaitFailed (EndFailed (ClientFailure err)))
+              Left (NoEvent _) -> pure (StillRunning seconds)
+              Left err -> pure (NoStop (ClientFailure err))
               Right e -> case eventName e of
                 "stopped" -> pure $ case fromBody (eventBody e) of
                   Right body -> Stopped body
-                  Left problem -> WaitFailed (EndFailed (UnreadableStoppedEvent (T.pack problem)))
-                "exited" -> loop (either (const exitCode) (Just . exitedCode) (fromBody (eventBody e)))
-                "terminated" -> pure (Finished exitCode)
-                _ -> loop exitCode
-      -- An exit code without a terminated event still means that the program finished.
-      timedOut (Just code) = Finished (Just code)
-      timedOut Nothing = StillRunning seconds
-  loop Nothing
+                  Left problem -> NoStop (UnreadableStoppedEvent (T.pack problem))
+                "exited" -> pure (NoStop (ClientFailure Ended))
+                "terminated" -> pure (NoStop (ClientFailure Ended))
+                _ -> loop
+  loop
 
 -- | Collect the exception, the stack, the local variables and the values of
 -- the expressions. Lazy variables stay unevaluated: mistnet never expands

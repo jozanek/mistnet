@@ -107,9 +107,12 @@ breakpointAt file line = BreakpointSpec file line Nothing Nothing
 data Outcome
   = -- | The program stopped. The number counts the stops of the run.
     OutcomeStop Int Stop
+  | -- | The program stopped, and then the run ended while mistnet looked at
+    -- the stop. The run is over. The stop has the data that mistnet got.
+    OutcomeLastStop Int Stop End
   | -- | No stop and no end within the stop timeout. The program still runs.
     OutcomeRunning Seconds
-  | -- | The program finished, or the run failed. The run is over.
+  | -- | The program ended, or the run failed. The run is over.
     OutcomeEnd End
   deriving (Eq, Show)
 
@@ -206,22 +209,32 @@ data Evaluation
     Untyped Text
   deriving (Eq, Show)
 
--- | How a run ended by itself: the program finished, or the run failed. A
+-- | How a run ended by itself: the program ended, or the run failed. A
 -- snapshot also ends a run at its stop limit or after a stop timeout
 -- ("Mistnet.Snapshot"), and a session on a call or after the idle time.
 data End
-  = -- | The program finished, with its exit code if hdb sent one.
-    EndFinished (Maybe Int)
+  = -- | The program finished: @main@ returned.
+    EndFinished
+  | -- | An exception that nobody caught ended the program. hdb writes it to
+    -- the program output. @exitWith@ also ends a program in this way, with
+    -- each exit code, and hdb does not send that code.
+    EndThrew
   | -- | hdb could not load the project. The text is hdb's output, or the
     -- output of the failed @cabal@ command.
     EndLoadFailed Text
+  | -- | hdb ended the debug session, but the program did not end. The text is
+    -- the last message of hdb, or empty when hdb sent none. In hdb 0.15.0.0,
+    -- the last message says why.
+    EndAborted Text
   | EndFailed Failure
   deriving (Eq, Show)
 
--- | mistnet could not load the project or run the program.
+-- | mistnet could not load the project, or it could not run the program.
 runFailed :: End -> Bool
-runFailed (EndFinished _) = False
+runFailed EndFinished = False
+runFailed EndThrew = False
 runFailed (EndLoadFailed _) = True
+runFailed (EndAborted _) = True
 runFailed (EndFailed _) = True
 
 -- | Why mistnet could not start or go on with a run, or could not get a

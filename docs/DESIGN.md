@@ -17,7 +17,7 @@ text output is in `Mistnet.Render`.
 | `Mistnet.Breakpoints` | The breakpoints of a run: the syntax `FILE:LINE [skip N] [if CONDITION]` (`parseBreakpointSpec`, `renderBreakpointSpec`), the paths of a file, the grouping of the breakpoints by real path, the `setBreakpoints` requests (`replaceBreakpoints`), and the files where hdb has breakpoints (`BreakpointFiles`). When hdb verifies no breakpoint of a file outside the project folder, its breakpoints get a `PathHint`, and `Mistnet.Render` writes its sentence. When hdb compares real paths (hdb pull request #424), the extra requests can go from this module alone. The hint can go too, but its type is in `Mistnet.Run.Types` and its sentence is in `Mistnet.Render`. |
 | `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` connects to the DAP server of a `Connector`, loads the project and waits for the first stop. `hdbConnector` is the real connector (steps 1, 2 and 10 below). After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the number of stops, the files with breakpoints, and the output that it gave so far. |
 | `Mistnet.Run.Types` | The types of a run: what it takes (`RunRequest`), what it gives, and how it fails (`Failure`). Also the functions that turn three parts of hdb's answers at a stop into these types (see "hdb's conventions in the core"). |
-| `Mistnet.Snapshot` | One snapshot: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. A `SnapshotRequest` is a `RunRequest` and the stop limit. `runSnapshot` calls `stepRun` until the stop limit. A `SnapshotEnd` is the end of the run, the stop limit, or a stop timeout. A run gives an `End` only when the program finished or the run failed. |
+| `Mistnet.Snapshot` | One snapshot: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. A `SnapshotRequest` is a `RunRequest` and the stop limit. `runSnapshot` calls `stepRun` until the stop limit. A `SnapshotEnd` is the end of the run, the stop limit, or a stop timeout. A run gives an `End` only when the program ended or the run failed. |
 | `Mistnet.Session` | The debug session with state: one thread per session, its mailbox, and the idle time. Its start takes a `RunRequest`: a session has no stop limit. |
 | `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. It writes the text of every failure. It imports no `Mistnet.Dap` module, but it sees the client's errors through `Mistnet.Run.Types`, so a new client error also needs a change here. |
 | `Mistnet.Options` | Check the input of both interfaces, and build the request: `buildRunRequest` for a session start, `buildSnapshotRequest` for a snapshot. It reads the breakpoints with `parseBreakpointSpec`. |
@@ -60,12 +60,15 @@ text output is in `Mistnet.Render`.
 
    Then `continue`, until the stop limit. A `stopped` event without a
    thread ID ends the run: mistnet needs the thread to look at the stop
-   and to go on. When the connection closes during the last stop, the
-   snapshot keeps the stop, but it ends as failed, not at the stop limit.
-9. `disconnect`, with a wait of 2 seconds. After a stop timeout, skip it:
-   the program still runs, and hdb cannot answer then. Also skip it when a
-   step before 8 failed: the program did not start. hdb does not answer
-   while it loads the project, or after a compile error.
+   and to go on. When the connection closes at a stop, or hdb ends the
+   debug session there, the run is over, also at the stop limit. It
+   keeps the stop with the data that mistnet got (see "A stop needs hdb").
+9. `disconnect`, with a wait of 2 seconds. When hdb ended the debug
+   session, the reply also shows how the run ended (see "One place decides
+   how a run ended"). After a stop timeout, skip it: the program still
+   runs, and hdb cannot answer then. Also skip it when a step before 8
+   failed: the program did not start. hdb does not answer while it loads
+   the project, or after a compile error.
 10. Stop hdb: SIGTERM, and SIGKILL after 2 seconds. The SIGKILL goes to hdb
     and to every process that hdb started (found with `ps`), also the
     external interpreter that runs the program. The interpreter has its own
@@ -74,8 +77,8 @@ text output is in `Mistnet.Render`.
 ## Timeouts
 
 Every wait has a timeout. When the connection closes, every wait ends at
-once. When hdb sends `terminated`, a wait for a reply ends at once, except
-the wait for the reply to `disconnect`.
+once. When hdb sends `terminated` or `exited`, a wait for a reply ends at
+once, except the wait for the reply to `disconnect`.
 
 | Wait | Time |
 |---|---|
@@ -105,12 +108,14 @@ the program runs.
 - **Evaluate:** `stackTrace`, then `evaluate` in the top frame. hdb gives
   the frames new IDs at each stop, also at each `stackTrace` request. An
   old ID gives no error, only "not in scope". So the session asks for the
-  stack at each call, and the agent never sees a frame ID.
+  stack at each call, and the agent never sees a frame ID. When hdb goes
+  away during the call, the answer has the values that mistnet got, and the
+  session ends.
 - **Breakpoints:** `setBreakpoints` with no breakpoints for each file that
   had breakpoints, then the new ones (as in step 6). Only at a stop: while
   the program runs, hdb does not answer `setBreakpoints`.
-- **End:** on a call, after the idle time, when the program finishes or
-  the session fails, at the end of stdin (`runMcpServer` ends the open
+- **End:** on a call, after the idle time, when the run ends or the
+  session fails, at the end of stdin (`runMcpServer` ends the open
   session before it returns), and on SIGTERM or SIGINT (the session thread
   is registered with `stopOnSignal`). The end sends `disconnect` as in
   step 9. An answer that ends the session goes out after hdb has stopped.
@@ -137,9 +142,11 @@ and give the same error messages. A breakpoint is text in both:
 `FILE:LINE [skip N] [if CONDITION]`.
 
 - **CLI:** `mistnet snapshot` prints the text on stdout. Exit codes: 0
-  when the snapshot ran (also after a stop timeout), 1 when mistnet could
-  not run the program (for example a compile error, or no hdb) or when the
-  connection to hdb closed, 2 for wrong input, 143 after SIGTERM.
+  when the snapshot ran (also after a stop timeout, or when the program
+  threw an exception), 1 when mistnet could not run the program (for
+  example a compile error, or no hdb) or when the connection to hdb closed
+  or hdb ended the debug session before the program ended, 2 for wrong
+  input, 143 after SIGTERM.
 - **MCP:** `mistnet mcp` runs an MCP server on stdio. The tool `snapshot`
   has the CLI options that an agent uses: `project`, `entry`, `args`,
   `breakpoints`, `exceptions` (`none`, `uncaught` or `all`),
@@ -171,6 +178,40 @@ and give the same error messages. A breakpoint is text in both:
   stop, keep the files with breakpoints, and send no
   `disconnect` while the program runs or when it did not start. So the
   snapshot and the session follow the same rules.
+- **A stop needs hdb.** `Mistnet.Run` has one rule for a run at a stop: when
+  the connection closed, or hdb ended the debug session, the run is over.
+  The run asks the client (`sessionOver`) each time it reads its phase
+  (`phaseOf`). It does not search the failures of the requests. When hdb
+  ends the debug session, it sends `terminated` and then an error reply to
+  the request, so the request can fail in two ways: with that error, or
+  with the end of the session. mistnet can see either one first. An
+  `OutcomeLastStop` has the last stop and the end of the run. So
+  `OutcomeStop` always means that the run can go on, and the snapshot and
+  the session hear the same end.
+  A request without a reply in time does not end the run: hdb can still
+  answer the next one.
+- **One place decides how a run ended.** A run that started ends in
+  `endRun` (`Mistnet.Run`), at a stop and also after a step. hdb 0.15.0.0
+  sends `terminated` when the program ended, but also when its own debugger
+  thread died, for example when a `String` threw while hdb read it. So
+  `terminated` alone does not say that the program ended. The `exited`
+  event does, with its code. In the first case, hdb sends it just after
+  `terminated` (`handleEvalResult` in `Development.Debug.Adapter.Evaluation`).
+  In the second case, hdb does not send it (`handleErrors` in
+  `Development.Debug.Adapter.Interface`).
+  hdb sends both events before it reads the next request. So `endRun` sends
+  `disconnect` first: after the reply, no `exited` event can come. A wait
+  with a time limit would be a guess.
+  The codes in the event are hdb's own, not the exit codes of the program:
+  0 when `main` returned (`EndFinished`), and 42 for each exception
+  (`EndThrew`). `exitWith` throws an exception, so it gives 42 with each
+  exit code, also with `ExitSuccess`. For this reason, the text shows no
+  exit code. With 43 (hdb could not run the program), with another code and
+  without a code, the end is `EndAborted`, with the last message of hdb.
+  hdb writes the cause there before it sends `terminated`. The error reply
+  has the same text, but after a step no request waits for it.
+  The set-up has its own rule: there, `terminated` means that the project
+  did not load, and hdb may not answer `disconnect`.
 - **A run takes its DAP server as a parameter.** `withRun`,
   `runSnapshotWith` and `newSessionsWith` take a `Connector`: it gives
   the port of a DAP server, and cleans up after the run. The run itself
@@ -198,11 +239,13 @@ and give the same error messages. A breakpoint is text in both:
   variable forces it. If the value throws, the hdb session ends (hdb issue
   #405). So the locals show `_` for a value that is not evaluated yet, and
   values come from `evaluate` only. `evaluate` returns an exception as
-  text, and the session continues.
+  text, and the session continues. But when a `String` throws in the
+  middle, the hdb session ends here too.
 - **Program output.** Output events with the category `stdout` or
   `stderr` are program output. Other output events are hdb's messages.
-  mistnet shows them only when the project does not load, and it leaves
-  out hdb's long list of GHC flags.
+  mistnet shows them when the project does not load, without hdb's long
+  list of GHC flags. When hdb ends the debug session before the program
+  ends, mistnet shows only the last one.
 - **A failed cabal load.** When cabal cannot load the project, hdb sends
   no output events. It answers the `launch` request with an error. The
   message is the text of a `CradleError` record of hie-bios. mistnet shows
@@ -270,8 +313,8 @@ and give the same error messages. A breakpoint is text in both:
   because the golden files contain them.
 - **A scripted DAP peer.** Real hdb does not close the connection during a
   request when a test asks for it. And hdb 0.15.0.0 never takes two other
-  paths: it always sends the thread ID in a `stopped` event, and it always
-  sends `terminated` before `exited`. mistnet handles both cases, because
+  paths: it always sends the thread ID in a `stopped` event, and it never
+  sends `exited` without `terminated`. mistnet handles both cases, because
   another version of hdb can differ. So the unit tests (`ScriptedTests`)
   run the core against a DAP peer in the test process (`ScriptedPeer`)
   that answers from a script. A `Connector` gives the run the port of the

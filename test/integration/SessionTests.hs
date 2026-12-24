@@ -26,7 +26,7 @@ import System.FilePath ((</>))
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Process (getProcessID)
-import System.Posix.Signals (sigTERM)
+import System.Posix.Signals (sigKILL, sigTERM, signalProcess)
 import System.Process (readProcessWithExitCode, waitForProcess)
 import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
@@ -100,6 +100,23 @@ sessionTests =
             assertBool "mistnet sent disconnect while the program ran" (not sent)
             after <- stepSession sessions ResumeContinue
             after @?= NoSession ExitEnded
+    , testCase "a program whose interpreter dies did not finish" $ do
+        root <- makeAbsolute "test/integration/programs/idle"
+        sessions <- newSessions 600
+        flip finally (closeSessions sessions) $ do
+          started <- startSession sessions (defaultRequest root "app/Main.hs") {requestStopTimeout = 3}
+          answerOf started @?= Just (Started [] (OutcomeRunning 3) "waiting\n")
+          -- The program runs in a child process of hdb. Without it, hdb ends
+          -- the debug session.
+          interpreters <- ownHdbs >>= fmap concat . mapM (childPids . read)
+          assertBool "hdb has no child process" (not (null interpreters))
+          mapM_ (signalProcess sigKILL) interpreters
+          stepped <- stepSession sessions ResumeContinue
+          case answerOf stepped of
+            Just (Moved (OutcomeEnd (EndAborted message)) "") -> assertContains message "Aborted debugger thread:"
+            other -> assertFailure ("expected that hdb ended the debug session, got " ++ show other)
+          after <- stepSession sessions ResumeContinue
+          after @?= NoSession ExitEnded
     , testCase "a session ends after the idle time, and hdb stops" $ do
         sessions <- newSessions 2
         started <- startCounter sessions
@@ -139,7 +156,7 @@ sessionTests =
           sessions <- newSessions 600
           started <- startSession sessions (defaultRequest root "app/Main.hs") {requestTraceFile = Just trace}
           case started of
-            Reply _ (Started [] (OutcomeEnd (EndFinished _)) _) -> pure ()
+            Reply _ (Started [] (OutcomeEnd EndFinished) _) -> pure ()
             other -> assertFailure ("expected the end of the program, got " ++ show other)
           -- The program finished, so hdb answers disconnect at once.
           sent <- sentDisconnect trace
