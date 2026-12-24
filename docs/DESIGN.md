@@ -13,7 +13,7 @@ text output is in `Mistnet.Render`.
 | `Mistnet.Dap.Message` | The DAP messages that mistnet uses. Only the fields that it reads. |
 | `Mistnet.Dap.Client` | The TCP connection, a reader thread, requests, events, output and the trace file. Its errors are values: `ClientError` and `ConnectError`. |
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
-| `Mistnet.Hdb.Dialect` | How hdb talks: the requests of a run, their order and arguments, and what hdb's answers mean (steps 4, 5, 7 and 8 below). `setUp` loads the project, sets the breakpoints with an action of the caller, and starts the program. `waitForStop` and `goOn` give a `Wait`, and a stop has a `StopPoint`. `lookAt` and `evaluateAt` take the `StopPoint`. `programOutput` gives the output of the program. |
+| `Mistnet.Hdb.Dialect` | How hdb talks: the requests of a run, their order and arguments, and what hdb's answers mean (steps 4, 5, 7 and 8 below). `setUp` loads the project, sets the breakpoints with `Mistnet.Breakpoints`, and starts the program. `waitForStop` and `goOn` give a `Wait`: a stop with its `StopPoint`, no stop within the time, or the `End` of the run. `lookAt` and `evaluateAt` take the `StopPoint`. `programOutput` gives the output of the program. The library does not export this module: only `Mistnet.Run` uses it. |
 | `Mistnet.Signals` | Stop hdb when SIGTERM or SIGINT stops mistnet. |
 | `Mistnet.Breakpoints` | The breakpoints of a run: the syntax `FILE:LINE [skip N] [if CONDITION]` (`parseBreakpointSpec`, `renderBreakpointSpec`), the paths of a file, the grouping of the breakpoints by real path, the `setBreakpoints` requests (`replaceBreakpoints`), and the files where hdb has breakpoints (`BreakpointFiles`). It gives a failed request as a `Failure`, and the caller decides how the run ends. When hdb verifies no breakpoint of a file outside the project folder, its breakpoints get a `PathHint`, and `Mistnet.Render` writes its sentence. When hdb compares real paths (hdb pull request #424), the extra requests can go from this module alone. The hint can go too, but its type is in `Mistnet.Run.Types` and its sentence is in `Mistnet.Render`. |
 | `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` connects to the DAP server of a `Connector`, loads the project and waits for the first stop. It has only the rules of a run: `Mistnet.Hdb.Dialect` sends the requests, except those for breakpoints and `disconnect`. `hdbConnector` is the real connector (steps 1, 2 and 10 below). After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the number of stops, the files with breakpoints, and the output that it gave so far. |
@@ -189,15 +189,20 @@ breakpoint is text in both: `FILE:LINE [skip N] [if CONDITION]`.
 - **Two modules know how hdb talks.** `Mistnet.Hdb.Dialect` knows the load,
   the steps and the stops. `Mistnet.Breakpoints` knows the breakpoints:
   their paths, their requests and the replies. These rules are many, and
-  the extra requests can go from one module. `Mistnet.Run` knows only when
-  it can ask: hdb answers most requests only at a stop.
+  the extra requests can go from one module. `Mistnet.Run` knows when it can
+  ask: hdb answers most requests only at a stop. It has one more rule of hdb,
+  because the rule must hold before hdb starts: the path of the project
+  folder is the real path (see "The real project folder").
   `Mistnet.Dap.Client` knows DAP, and no text of hdb.
 - **The set-up decides what a failed load is.** During the set-up, an ended
   session or a `CradleError` means that hdb could not load the project,
-  also when it comes in the reply to `setBreakpoints`. So `setUp` takes the
-  breakpoint step as an action, and turns each `Failure` of the set-up into
-  an `End`. After the start, each `Failure` of a request that ends the run
-  is an `EndFailed`.
+  also when it comes in the reply to `setBreakpoints`. So `setUp` also sets
+  the breakpoints, and turns each `Failure` of the set-up into an `End`.
+  After the start, each `Failure` of a request that ends the run is an
+  `EndFailed`.
+- **Only the run keeps its end.** `setUp`, `waitForStop` and `goOn` say with
+  an `End` how the run ended. `Mistnet.Run` alone changes the state of the
+  run.
 - **Failures are values.** The core gives each failure as a value, not as
   a sentence: `Failure` in `Mistnet.Run.Types` (for example no hdb, a
   load timeout, or a reply that mistnet cannot read), and `ClientError`

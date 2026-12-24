@@ -36,18 +36,20 @@ import Data.Maybe (listToMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
+import Mistnet.Breakpoints (BreakpointFiles, noBreakpointFiles, replaceBreakpoints)
 import Mistnet.Dap.Client (Client, OutputLine (..), nextEvent, outputSoFar, replyTimeout, request)
 import Mistnet.Dap.Message hiding (EvaluateResult (..), StackFrame (..), Variable (..))
 import Mistnet.Dap.Message qualified as Dap
 import Mistnet.Run.Types
 import System.FilePath ((</>))
 
--- | Load the project, set the breakpoints with the given action, and start
--- the program. hdb takes breakpoints only after the load and before the
--- start, so the action runs between them. The first request after @launch@
--- waits until hdb has loaded the project.
-setUp :: Client -> RunRequest -> IO (Either Failure a) -> IO (Either End a)
-setUp client req setBreakpoints = do
+-- | Load the project, set the breakpoints of the request, and start the
+-- program. hdb takes breakpoints only after the load and before the start.
+-- The first request after @launch@ waits until hdb has loaded the project.
+-- The request must have the real path of the project folder. The result has
+-- the state of each breakpoint, and the files where hdb has breakpoints.
+setUp :: Client -> RunRequest -> IO (Either End ([BreakpointStatus], BreakpointFiles))
+setUp client req = do
   done <- runExceptT $ do
     ask ClientFailure (request client replyTimeout "initialize" initializeArguments)
     ask ClientFailure (request client loadTime "launch" (launchArguments req))
@@ -55,7 +57,7 @@ setUp client req setBreakpoints = do
     ask loadFailure
       $ request client loadTime "setExceptionBreakpoints"
       $ object ["filters" .= exceptionFilters (requestExceptionStops req)]
-    set <- ExceptT setBreakpoints
+    set <- ExceptT (replaceBreakpoints client (requestProjectRoot req) noBreakpointFiles (requestBreakpoints req))
     ask ClientFailure (request client replyTimeout "configurationDone" Null)
     pure set
   either (fmap Left . setUpEnd client) (pure . Right) done
@@ -129,11 +131,10 @@ isProgramOutput line = outputLineCategory line `elem` [Just "stdout", Just "stde
 -- | What happened while mistnet waited for a stop.
 data Wait
   = Stopped StopPoint
-  | -- | The program finished, with its exit code if hdb sent one.
-    Finished (Maybe Int)
   | -- | No stop and no end within the timeout.
     StillRunning Seconds
-  | WaitFailed Failure
+  | -- | The program finished, or the wait failed.
+    WaitEnded End
 
 -- | Where the program stopped: hdb needs it to look at the stop and to go on.
 data StopPoint = StopPoint
@@ -154,14 +155,15 @@ waitForStop client seconds = do
             event <- nextEvent client (max 1 (ceiling (deadline - now)))
             case event of
               Left (NoEvent _) -> pure (timedOut exitCode)
-              Left err -> pure (WaitFailed (ClientFailure err))
+              Left err -> pure (failed (ClientFailure err))
               Right e -> case eventName e of
-                "stopped" -> pure (either WaitFailed Stopped (stopPoint (eventBody e)))
+                "stopped" -> pure (either failed Stopped (stopPoint (eventBody e)))
                 "exited" -> loop (either (const exitCode) (Just . exitedCode) (fromBody (eventBody e)))
-                "terminated" -> pure (Finished exitCode)
+                "terminated" -> pure (WaitEnded (EndFinished exitCode))
                 _ -> loop exitCode
+      failed = WaitEnded . EndFailed
       -- An exit code without a terminated event still means that the program finished.
-      timedOut (Just code) = Finished (Just code)
+      timedOut (Just code) = WaitEnded (EndFinished (Just code))
       timedOut Nothing = StillRunning seconds
   loop Nothing
 
@@ -175,13 +177,13 @@ stopPoint body = case fromBody body of
 
 -- | Let the program go on from a stop, and wait for the next stop or the end
 -- within the timeout.
-goOn :: Client -> Seconds -> Resume -> StopPoint -> IO Wait
-goOn client seconds how point = do
+goOn :: Client -> StopPoint -> Seconds -> Resume -> IO Wait
+goOn client point seconds how = do
   sent <- request client replyTimeout command (threadArguments point)
   case sent of
     -- The program ended at once. The terminated event waits in the queue.
     Left Ended -> waitForStop client seconds
-    Left err -> pure (WaitFailed (ClientFailure err))
+    Left err -> pure (WaitEnded (EndFailed (ClientFailure err)))
     Right _ -> waitForStop client seconds
   where
     command = case how of
@@ -193,8 +195,8 @@ goOn client seconds how point = do
 -- the expressions. Lazy variables stay unevaluated: mistnet never expands
 -- them, because an expansion that throws ends the hdb session (hdb issue
 -- #405). Values come from @evaluate@ only.
-lookAt :: Client -> [Text] -> StopPoint -> IO Stop
-lookAt client expressions point = do
+lookAt :: Client -> StopPoint -> [Text] -> IO Stop
+lookAt client point expressions = do
   exception <-
     if pointReason point == "exception"
       then Just <$> query client "exceptionInfo" (threadArguments point) fromBody

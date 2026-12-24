@@ -119,7 +119,7 @@ withRun connect given action = do
       case connected of
         Left problem -> notStarted Nothing (EndFailed (NoConnection problem))
         Right client -> flip finally (closeClient client) $ do
-          configured <- setUp client req (replaceBreakpoints client root noBreakpointFiles (requestBreakpoints req))
+          configured <- setUp client req
           case configured of
             Left end -> notStarted (Just client) end
             Right (statuses, files) -> do
@@ -136,7 +136,7 @@ newRun req phase files = Run req <$> newIORef (RunState phase 0 0 files)
 stepRun :: Run -> Resume -> IO Outcome
 stepRun run how =
   phaseOf run >>= \case
-    AtStop client point -> goOn client seconds how point >>= settle run client
+    AtStop client point -> goOn client point seconds how >>= settle run client
     Running client -> waitForStop client seconds >>= settle run client
     NotStarted _ end -> pure (OutcomeEnd end)
     Over _ end -> pure (OutcomeEnd end)
@@ -213,14 +213,13 @@ setPhase run phase = modifyIORef' (runState run) (\s -> s {statePhase = phase})
 settle :: Run -> Client -> Wait -> IO Outcome
 settle run client waited = case waited of
   Stopped point -> do
-    stop <- lookAt client (requestExpressions (runRequest run)) point
+    stop <- lookAt client point (requestExpressions (runRequest run))
     stops <- (+ 1) . stateStops <$> readIORef (runState run)
     modifyIORef' (runState run) (\s -> s {statePhase = AtStop client point, stateStops = stops})
     pure (OutcomeStop stops stop)
-  Finished code -> end (EndFinished code)
   StillRunning seconds -> do
     setPhase run (Running client)
     pure (OutcomeRunning seconds)
-  WaitFailed failure -> end (EndFailed failure)
-  where
-    end e = setPhase run (Over client e) >> pure (OutcomeEnd e)
+  WaitEnded end -> do
+    setPhase run (Over client end)
+    pure (OutcomeEnd end)

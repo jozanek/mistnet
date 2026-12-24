@@ -41,7 +41,6 @@ library
                     Mistnet.Dap.Framing
                     Mistnet.Dap.Message
                     Mistnet.Hdb
-                    Mistnet.Hdb.Dialect
                     Mistnet.Mcp
                     Mistnet.Mcp.Tool
                     Mistnet.Options
@@ -51,6 +50,7 @@ library
                     Mistnet.Session
                     Mistnet.Signals
                     Mistnet.Snapshot
+  other-modules:    Mistnet.Hdb.Dialect
   build-depends:    base ^>=4.22,
                     aeson ^>=2.3,
                     bytestring ^>=0.12,
