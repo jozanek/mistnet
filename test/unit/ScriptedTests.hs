@@ -218,7 +218,7 @@ scriptedTests =
               let base = takeDirectory root
                   (file, paths, hint) = pathsAndHint base root
                   spec = breakpointAt file 5
-                  script = startUp (map (const (on "setBreakpoints" [breakpointReply False])) paths) [Emit "terminated" Null] ++ [disconnected]
+                  script = startUp (replicate (length paths) (on "setBreakpoints" [breakpointReply False])) [Emit "terminated" Null] ++ [disconnected]
               createDirectoryLink (base </> "lib") (base </> "link")
               scripted <- runScripted root (\r -> r {requestBreakpoints = [spec]}) 1 script
               scriptedReport scripted @?= []
@@ -363,12 +363,15 @@ scriptedTests =
 -- @configurationDone@. The actions go after the reply to @configurationDone@.
 startUp :: [Step] -> [Action] -> [Step]
 startUp breakpointSteps afterStart =
+  beforeBreakpoints ++ breakpointSteps ++ [on "configurationDone" (Respond Null : afterStart)]
+
+-- | The requests of a run before its first @setBreakpoints@ request.
+beforeBreakpoints :: [Step]
+beforeBreakpoints =
   [ on "initialize" [Respond (object [])]
   , on "launch" [Respond Null, Emit "initialized" Null]
   , on "setExceptionBreakpoints" [Respond (object [])]
   ]
-    ++ breakpointSteps
-    ++ [on "configurationDone" (Respond Null : afterStart)]
 
 -- | A run without breakpoints, up to the first stop, and the requests that
 -- mistnet sends at it.
@@ -442,7 +445,7 @@ breakpointPathCases =
 -- it.
 endOfSetUp :: FilePath -> [Action] -> IO SnapshotEnd
 endOfSetUp root actions = do
-  let script = init (startUp [on "setBreakpoints" actions] [])
+  let script = beforeBreakpoints ++ [on "setBreakpoints" actions]
   scripted <- runScripted root (\r -> r {requestBreakpoints = [inMain 5]}) 1 script
   scriptedReport scripted @?= []
   pure (resultEnd (scriptedResult scripted))

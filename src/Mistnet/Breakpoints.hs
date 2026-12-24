@@ -13,15 +13,15 @@
 --   no link to its breakpoint. So mistnet first sends each breakpoint of a
 --   file alone: all replies to this request are for this breakpoint.
 -- * hdb compares paths as text (hdb issue #422). So mistnet tries each form
---   of the path of a file ('breakpointPaths') until hdb shows that it knows
---   the file: it verifies a breakpoint, or it sends no reply for one. When
---   no form shows this, a breakpoint in a file outside the project folder
---   gets a hint ('pathHint').
+--   of the path of a file until hdb shows that it knows the file: it verifies
+--   a breakpoint, or it sends no reply for one. When no form shows this, a
+--   breakpoint in a file outside the project folder gets a 'PathHint'.
 -- * hdb keeps one breakpoint for each place where it can stop: the last one.
 --   So mistnet compares the places in the replies, and marks a breakpoint
 --   when a later one has its place.
--- * A run has one 'Breakpoints' value. It keeps the files where hdb has
---   breakpoints, and a later call removes the breakpoints of these files.
+-- * A connection to hdb has one 'Breakpoints' value. It keeps the files where
+--   hdb has breakpoints, and a later call removes the breakpoints of these
+--   files.
 module Mistnet.Breakpoints
   ( -- * Syntax
     parseBreakpointSpec
@@ -103,29 +103,35 @@ renderBreakpointSpec spec =
     <> maybe "" ((" skip " <>) . tshow) (breakpointSkip spec)
     <> maybe "" (" if " <>) (breakpointCondition spec)
 
--- | The breakpoints of one run in hdb: the real path of the project folder,
--- and the files where hdb has breakpoints now, by the path that mistnet
--- sent.
-data Breakpoints = Breakpoints FilePath (IORef [FilePath])
+-- | The breakpoints that hdb has, at the other end of one connection.
+data Breakpoints = Breakpoints
+  { breakpointsClient :: Client
+  , breakpointsRoot :: FilePath
+  -- ^ The real path of the project folder.
+  , breakpointsFiles :: IORef [FilePath]
+  -- ^ The files where hdb has breakpoints now, by the path that mistnet sent.
+  }
 
--- | The breakpoints of a new run: hdb has none. Give the real path of the
--- project folder.
-newBreakpoints :: FilePath -> IO Breakpoints
-newBreakpoints root = Breakpoints root <$> newIORef []
+-- | The breakpoints of a new connection: hdb has none. Give the real path of
+-- the project folder.
+newBreakpoints :: Client -> FilePath -> IO Breakpoints
+newBreakpoints client root = Breakpoints client root <$> newIORef []
 
 -- | Replace all breakpoints in hdb: remove the ones of the last call, and set
 -- the breakpoints of the specs. The result has the state of each spec, in the
 -- order of the specs. The failure is a 'ClientFailure' or an
 -- 'UnreadableReply'. After a failure, end the run: hdb can have a part of the
 -- breakpoints. Call this only when hdb can answer, not while the program
--- runs, and always with the client of the same run.
-replaceBreakpoints :: Breakpoints -> Client -> [BreakpointSpec] -> IO (Either Failure [BreakpointStatus])
-replaceBreakpoints (Breakpoints root filesRef) client specs = runExceptT $ do
-  old <- liftIO (readIORef filesRef)
+-- runs.
+replaceBreakpoints :: Breakpoints -> [BreakpointSpec] -> IO (Either Failure [BreakpointStatus])
+replaceBreakpoints breakpoints specs = runExceptT $ do
+  old <- liftIO (readIORef (breakpointsFiles breakpoints))
   forM_ old $ \path -> setBreakpoints client path []
-  (statuses, files) <- setAll client root specs
-  liftIO (writeIORef filesRef files)
+  (statuses, files) <- setAll client (breakpointsRoot breakpoints) specs
+  liftIO (writeIORef (breakpointsFiles breakpoints) files)
   pure statuses
+  where
+    client = breakpointsClient breakpoints
 
 -- | Set the breakpoints. For each file: one request for each breakpoint
 -- alone, to get its replies, and then one request with all of them, because

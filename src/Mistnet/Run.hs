@@ -54,7 +54,6 @@ import System.IO.Temp (withSystemTempDirectory)
 data Run = Run
   { runRequest :: RunRequest
   -- ^ The request, with the real path of the project folder.
-  , runBreakpoints :: Breakpoints
   , runState :: IORef RunState
   }
 
@@ -66,15 +65,22 @@ data RunState = RunState
   -- ^ The length of the program output that 'newOutput' gave so far.
   }
 
+-- | An hdb with a loaded project: the client, and the breakpoints that hdb
+-- has. They begin and end together.
+data Live = Live
+  { liveClient :: Client
+  , liveBreakpoints :: Breakpoints
+  }
+
 -- | Where the program is. Each phase holds the client, when there is one.
 data Phase
   = -- | The program did not start: mistnet found no hdb, could not connect
     -- to it ('Nothing'), or the set-up failed.
     NotStarted (Maybe Client) End
   | -- | The program stopped. The thread of the stop.
-    AtStop Client Int
+    AtStop Live Int
   | -- | No stop and no end within the stop timeout: the program runs.
-    Running Client
+    Running Live
   | -- | The program finished, or the run failed after the start.
     Over Client End
 
@@ -112,10 +118,9 @@ withRun connect given action = do
   -- folder, and it compares paths as text. So take the symbolic links and
   -- the @..@ out of the project folder.
   root <- canonicalizePath (requestProjectRoot given)
-  breakpoints <- newBreakpoints root
   let req = given {requestProjectRoot = root}
       notStarted client end = do
-        run <- newRun req breakpoints (NotStarted client end)
+        run <- newRun req (NotStarted client end)
         action run [] (OutcomeEnd end)
   connect req $ \case
     Left failure -> notStarted Nothing (EndFailed failure)
@@ -124,16 +129,17 @@ withRun connect given action = do
       case connected of
         Left problem -> notStarted Nothing (EndFailed (NoConnection problem))
         Right client -> flip finally (closeClient client) $ do
-          configured <- setUp client req breakpoints
+          live <- Live client <$> newBreakpoints client root
+          configured <- setUp live req
           case configured of
             Left end -> withHdbOutput client end >>= notStarted (Just client)
             Right statuses -> do
-              run <- newRun req breakpoints (Running client)
-              outcome <- waitForStop client (requestStopTimeout req) >>= settle run client
+              run <- newRun req (Running live)
+              outcome <- waitForStop client (requestStopTimeout req) >>= settle run live
               action run statuses outcome
 
-newRun :: RunRequest -> Breakpoints -> Phase -> IO Run
-newRun req breakpoints phase = Run req breakpoints <$> newIORef (RunState phase 0 0)
+newRun :: RunRequest -> Phase -> IO Run
+newRun req phase = Run req <$> newIORef (RunState phase 0 0)
 
 -- | Let the program go on from the stop, and wait for the next stop or the
 -- end. While the program runs (after a stop timeout), only wait again: hdb
@@ -141,8 +147,8 @@ newRun req breakpoints phase = Run req breakpoints <$> newIORef (RunState phase 
 stepRun :: Run -> Resume -> IO Outcome
 stepRun run how =
   phaseOf run >>= \case
-    AtStop client thread -> resume client seconds how thread >>= settle run client
-    Running client -> waitForStop client seconds >>= settle run client
+    AtStop live thread -> resume (liveClient live) seconds how thread >>= settle run live
+    Running live -> waitForStop (liveClient live) seconds >>= settle run live
     NotStarted _ end -> pure (OutcomeEnd end)
     Over _ end -> pure (OutcomeEnd end)
   where
@@ -153,7 +159,7 @@ stepRun run how =
 evaluateInRun :: Run -> [Text] -> IO (Maybe [(Text, Evaluation)])
 evaluateInRun run expressions =
   phaseOf run >>= \case
-    AtStop client thread -> Just <$> evaluateAtStop client thread expressions
+    AtStop live thread -> Just <$> evaluateAtStop (liveClient live) thread expressions
     _ -> pure Nothing
 
 -- | Replace all breakpoints at the stop. 'Nothing' when the program has no
@@ -162,12 +168,12 @@ evaluateInRun run expressions =
 setRunBreakpoints :: Run -> [BreakpointSpec] -> IO (Maybe (Either End [BreakpointStatus]))
 setRunBreakpoints run specs =
   phaseOf run >>= \case
-    AtStop client _ ->
-      replaceBreakpoints (runBreakpoints run) client specs >>= \case
+    AtStop live _ ->
+      replaceBreakpoints (liveBreakpoints live) specs >>= \case
         Right statuses -> pure (Just (Right statuses))
         Left failure -> do
           let end = EndFailed failure
-          setPhase run (Over client end)
+          setPhase run (Over (liveClient live) end)
           pure (Just (Left end))
     _ -> pure Nothing
 
@@ -189,7 +195,7 @@ newOutput run = do
 finishRun :: Run -> IO Text
 finishRun run = do
   phaseOf run >>= \case
-    AtStop client _ -> disconnect client
+    AtStop live _ -> disconnect (liveClient live)
     Over client _ -> disconnect client
     -- hdb does not answer while the program runs, while it loads the
     -- project, or after a compile error. Stopping hdb ends the run.
@@ -203,29 +209,30 @@ phaseOf run = statePhase <$> readIORef (runState run)
 clientOf :: Phase -> Maybe Client
 clientOf = \case
   NotStarted client _ -> client
-  AtStop client _ -> Just client
-  Running client -> Just client
+  AtStop live _ -> Just (liveClient live)
+  Running live -> Just (liveClient live)
   Over client _ -> Just client
 
 setPhase :: Run -> Phase -> IO ()
 setPhase run phase = modifyIORef' (runState run) (\s -> s {statePhase = phase})
 
 -- | The outcome of a wait. It also keeps the new phase.
-settle :: Run -> Client -> Wait -> IO Outcome
-settle run client waited = case waited of
+settle :: Run -> Live -> Wait -> IO Outcome
+settle run live waited = case waited of
   Stopped body -> case stoppedThreadId body of
     Nothing -> end (EndFailed NoThread)
     Just thread -> do
       stop <- inspectStop client (runRequest run) thread body
       stops <- (+ 1) . stateStops <$> readIORef (runState run)
-      modifyIORef' (runState run) (\s -> s {statePhase = AtStop client thread, stateStops = stops})
+      modifyIORef' (runState run) (\s -> s {statePhase = AtStop live thread, stateStops = stops})
       pure (OutcomeStop stops stop)
   Finished code -> end (EndFinished code)
   StillRunning seconds -> do
-    setPhase run (Running client)
+    setPhase run (Running live)
     pure (OutcomeRunning seconds)
   WaitFailed e -> end e
   where
+    client = liveClient live
     end e = setPhase run (Over client e) >> pure (OutcomeEnd e)
 
 -- | What the program wrote to stdout and stderr so far.
@@ -257,8 +264,8 @@ isProgramOutput line = outputLineCategory line `elem` [Just "stdout", Just "stde
 -- | Start the debug session, and set the breakpoints. The first request
 -- after @launch@ waits until hdb has loaded the project. The result has the
 -- state of each breakpoint.
-setUp :: Client -> RunRequest -> Breakpoints -> IO (Either End [BreakpointStatus])
-setUp client req breakpoints = runExceptT $ do
+setUp :: Live -> RunRequest -> IO (Either End [BreakpointStatus])
+setUp (Live client breakpoints) req = runExceptT $ do
   _ <- dap setUpEnd (request client replyTimeout "initialize" initializeArguments)
   _ <- dap setUpEnd (request client loadTime "launch" (launchArguments req))
   waitForInitialized
@@ -266,7 +273,7 @@ setUp client req breakpoints = runExceptT $ do
     dap loadEnd
       $ request client loadTime "setExceptionBreakpoints"
       $ object ["filters" .= exceptionFilters (requestExceptionStops req)]
-  statuses <- withExceptT setUpFailure (ExceptT (replaceBreakpoints breakpoints client (requestBreakpoints req)))
+  statuses <- withExceptT setUpFailure (ExceptT (replaceBreakpoints breakpoints (requestBreakpoints req)))
   _ <- dap setUpEnd (request client replyTimeout "configurationDone" Null)
   pure statuses
   where
