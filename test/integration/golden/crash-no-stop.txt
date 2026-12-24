@@ -9,4 +9,4 @@ Program output:
     badHead, called at libraries/ghc-internal/src/GHC/Internal/List.hs:90:28 in ghc-internal:GHC.Internal.List
     head, called at app/Main.hs:9:16 in crash-0.1.0.0-inplace-crash:Main
 
-End: the program finished.
+End: the program ended with an uncaught exception. The program output shows it.
