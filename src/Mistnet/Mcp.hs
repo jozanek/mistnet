@@ -10,7 +10,6 @@ module Mistnet.Mcp
   ( runMcpServer
   , mcpTools
   , handleTool
-  , toolOptions
   ) where
 
 import Control.Exception (finally)

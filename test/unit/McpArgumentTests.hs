@@ -1,20 +1,23 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The arguments of the MCP tools: their options, and arguments of the
--- wrong type. The tool reads its arguments before it starts hdb, so these
--- tests need no hdb.
+-- | The arguments of the MCP tools: the request that they give, and
+-- arguments of the wrong type. The tool reads its arguments before it starts
+-- hdb, so these tests need no hdb.
 module McpArgumentTests (mcpArgumentTests) where
 
 import Data.Aeson (Value, object, toJSON, (.=))
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import MCP.Server
-import Mistnet.Mcp (mcpTools, toolOptions)
-import Mistnet.Mcp.Tool (ExceptionChoice (..), RunInput (..))
-import Mistnet.Options (RunOptions (..), defaultRunOptions)
-import Mistnet.Run.Types (ExceptionStops (..))
-import Mistnet.Session (newSessions)
+import Mistnet.Mcp (mcpTools)
+import Mistnet.Run (Connector)
+import Mistnet.Run.Types (ExceptionStops (..), Failure (..), RunRequest (..), breakpointAt, defaultRequest)
+import Mistnet.Session (newSessions, newSessionsWith)
+import System.Directory (canonicalizePath)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 
@@ -22,26 +25,35 @@ mcpArgumentTests :: TestTree
 mcpArgumentTests =
   testGroup
     "MCP arguments"
-    [ testCase "each field of the input goes to its own option" $
-        toolOptions
-          RunInput
-            { project = Just "the project"
-            , entry = Just "the entry"
-            , args = Just ["an argument"]
-            , breakpoints = Just ["a breakpoint"]
-            , exceptions = Just Uncaught
-            , expressions = Just ["an expression"]
-            , timeout = Just 7
-            }
-          @?= defaultRunOptions
-            { optionsProject = Just "the project"
-            , optionsEntry = Just "the entry"
-            , optionsArgs = ["an argument"]
-            , optionsBreakpoints = ["a breakpoint"]
-            , optionsExceptions = UncaughtExceptions
-            , optionsExpressions = ["an expression"]
-            , optionsTimeout = Just 7
-            }
+    [ testCase "each argument of session_start goes to its own field of the request" $
+        withSystemTempDirectory "mistnet-arguments" $ \tmp -> do
+          root <- canonicalizePath tmp
+          writeFile (root </> "Entry.hs") ""
+          seen <- newIORef Nothing
+          let recorder :: Connector
+              recorder request action = writeIORef seen (Just request) >> action (Left (NoHdb Nothing))
+          sessions <- newSessionsWith recorder 600
+          _ <-
+            snd (mcpTools sessions) anonymousContext "session_start" $
+              Map.fromList
+                [ ("project", toJSON root)
+                , ("entry", toJSON ("Entry.hs" :: Text))
+                , ("args", toJSON ["an argument" :: Text])
+                , ("breakpoints", toJSON ["A.hs:5" :: Text])
+                , ("exceptions", toJSON ("uncaught" :: Text))
+                , ("expressions", toJSON ["an expression" :: Text])
+                , ("timeout", toJSON (7 :: Int))
+                ]
+          request <- readIORef seen
+          request
+            @?= Just
+              (defaultRequest root "Entry.hs")
+                { requestArgs = ["an argument"]
+                , requestBreakpoints = [breakpointAt "A.hs" 5]
+                , requestExceptionStops = UncaughtExceptions
+                , requestExpressions = ["an expression"]
+                , requestStopTimeout = 7
+                }
     , testCase "an array for an integer" $
         call [("stops", toJSON [1 :: Int])]
           >>= expectToolError "mistnet: the argument stops must be an integer, not [1]"
