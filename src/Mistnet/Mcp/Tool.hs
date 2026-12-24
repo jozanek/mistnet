@@ -1,9 +1,12 @@
+{-# LANGUAGE DuplicateRecordFields #-}
+
 -- | The tools of the MCP server, and their descriptions.
 --
 -- They are in their own module, because a Template Haskell splice cannot
 -- use names from its own module.
 module Mistnet.Mcp.Tool
   ( Tool (..)
+  , RunInput (..)
   , ExceptionChoice (..)
   , StepChoice (..)
   , toolDescriptions
@@ -20,6 +23,22 @@ data ExceptionChoice = None | Uncaught | All
 data StepChoice = Continue | Next | StepIn
   deriving (Eq, Show)
 
+-- | The input that starts a run: the fields of @session_start@. The library
+-- makes a flat input schema from the record. @snapshot@ also has @stops@.
+-- With @stops@ next to the record, the schema would be nested, so 'Snapshot'
+-- lists the fields again. The fields are strict, so that a 'RunInput' without
+-- one of them does not compile.
+data RunInput = RunInput
+  { project :: !(Maybe Text)
+  , entry :: !(Maybe Text)
+  , args :: !(Maybe [Text])
+  , breakpoints :: !(Maybe [Text])
+  , exceptions :: !(Maybe ExceptionChoice)
+  , expressions :: !(Maybe [Text])
+  , timeout :: !(Maybe Int)
+  }
+  deriving (Eq, Show)
+
 -- | The tools. Each constructor is a tool. The fields of @snapshot@ are the
 -- options of the CLI command @mistnet snapshot@ that an agent uses. The
 -- session tools exist only in the MCP server.
@@ -34,15 +53,7 @@ data Tool
       , stops :: Maybe Int
       , timeout :: Maybe Int
       }
-  | SessionStart
-      { project :: Maybe Text
-      , entry :: Maybe Text
-      , args :: Maybe [Text]
-      , breakpoints :: Maybe [Text]
-      , exceptions :: Maybe ExceptionChoice
-      , expressions :: Maybe [Text]
-      , timeout :: Maybe Int
-      }
+  | SessionStart RunInput
   | SessionStep {action :: StepChoice}
   | SessionEvaluate {expressions :: Maybe [Text]}
   | SessionBreakpoints {breakpoints :: Maybe [Text]}
@@ -88,7 +99,7 @@ sessionStartDescription =
     , "look at the values with session_evaluate, replace the breakpoint with one that has the condition"
     , "(session_breakpoints), and continue with session_step."
     , "\n\nThere is one session at a time: a new session_start ends the open session."
-    , "A session ends after 10 minutes without a call, and when the program finishes."
+    , "A session ends after 10 minutes without a call, and when the program or hdb ends it."
     , "The program runs only once in a session: to see an earlier place again, start a new session."
     ]
 
@@ -112,6 +123,8 @@ sessionEvaluateDescription =
     [ "Evaluate Haskell expressions at the current stop of the session, in its scope."
     , "Only the variables that the code at the stop uses are in scope."
     , "An evaluation forces lazy values. If it throws an exception, the result shows the exception."
+    , "But if a String throws in the middle, for example show xs for a list with an element that throws,"
+    , "hdb ends the debug session. Then start a new session, and evaluate a smaller part of the value."
     , "A value with a constructor shows only its outer constructor: to see the whole value,"
     , "ask for show EXPR, for example \"show total\"."
     ]
@@ -157,6 +170,8 @@ snapshotDescription =
     , "\"all\" stops at every exception."
     , "\n\nexpressions: Haskell expressions, evaluated at each stop in its scope."
     , "An evaluation forces lazy values. If it throws an exception, the result shows the exception."
+    , "But if a String throws in the middle, for example show xs for a list with an element that throws,"
+    , "hdb ends the debug session. Then evaluate a smaller part of the value."
     , "\n\nAt a breakpoint, only the variables that the code at that line uses are in scope."
     , "In the result, _ is a value that the program has not evaluated yet:"
     , "ask for it as an expression to see it."

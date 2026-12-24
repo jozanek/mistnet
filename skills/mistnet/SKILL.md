@@ -38,7 +38,9 @@ Run it in the project folder, the folder with the `.cabal` file:
   scope.
 - `_` is a value that the program has not evaluated yet. Ask for it with
   `--eval` to see it. An evaluation forces lazy values. If it throws an
-  exception, the result shows the exception.
+  exception, the result shows the exception. But if a `String` throws in the
+  middle, for example `show xs` for a list with an element that throws, hdb
+  ends the debug session. Then evaluate a smaller part of the value.
 - A value with a constructor shows only its outer constructor: `Just 2`
   shows as `Just`. To see the whole value, evaluate `show EXPR`, for
   example `--eval "show total"`. The type needs a `Show` instance.
