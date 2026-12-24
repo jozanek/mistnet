@@ -62,6 +62,16 @@ failureTests =
           -- hdb does not answer disconnect while the program runs.
           sent <- sentDisconnect trace
           assertBool "mistnet sent disconnect while the program ran" (not sent)
+    , testCase "a value that throws while hdb reads it ends the run" $ do
+        -- hdb reads a String to its end, and its debugger thread dies when
+        -- the String throws in the middle.
+        result <- snapshot "counter" $ \r ->
+          r {requestBreakpoints = [breakpointAt "app/Main.hs" 17], requestExpressions = ["\"ab\" ++ Prelude.undefined"]}
+        length (resultStops result) @?= 1
+        case resultEnd result of
+          RunEnded (EndAborted message) ->
+            assertBool ("no cause in:\n" ++ T.unpack message) ("Prelude.undefined" `T.isInfixOf` message)
+          other -> assertFailure ("expected that hdb ended the debug session, got " ++ show other)
     , testCase "hdb is not found" $ do
         result <- snapshot "counter" (\r -> r {requestHdb = Just "/nonexistent/hdb"})
         resultEnd result @?= RunEnded (EndFailed (NoHdb (Just "/nonexistent/hdb")))

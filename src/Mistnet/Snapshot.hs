@@ -39,7 +39,7 @@ data SnapshotResult = SnapshotResult
 
 -- | How a snapshot ended.
 data SnapshotEnd
-  = -- | The run ended: the program finished, or the run failed.
+  = -- | The run ended: the program ended, or the run failed.
     RunEnded End
   | -- | mistnet ended the run after the last stop that was asked for.
     StopLimit

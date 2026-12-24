@@ -61,7 +61,7 @@ data Command = Step Resume | Evaluate [Text] | Breakpoints [BreakpointSpec] | Fi
 
 -- | How a session ended.
 data Exit
-  = -- | The program finished, or a call ended the session.
+  = -- | The run ended, or a call ended the session.
     ExitEnded
   | -- | No call came within this idle time.
     ExitIdle Seconds
@@ -87,7 +87,7 @@ data Answer
     StartFailed Exit
   | Moved Outcome Text
   | Evaluated [(Text, Evaluation)]
-  | -- | The run failed during an evaluation, and the session is over. The
+  | -- | The run ended during an evaluation, and the session is over. The
     -- values are what mistnet got.
     EvaluatedLast [(Text, Evaluation)] End Text
   | BreakpointsSet [BreakpointStatus]

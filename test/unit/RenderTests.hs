@@ -20,8 +20,10 @@ renderTests =
     [ goldenVsString "a snapshot with two stops" "test/unit/golden/render.txt" $
         pure (BL.fromStrict (TE.encodeUtf8 (renderSnapshot sample)))
     , testCase "end lines" $ do
-        endLine (RunEnded (EndFinished (Just 1))) @?= "End: the program finished with exit code 1."
-        endLine (RunEnded (EndFinished Nothing)) @?= "End: the program finished."
+        endLine (RunEnded EndFinished) @?= "End: the program finished."
+        endLine (RunEnded EndThrew)
+          @?= "End: the program ended with an uncaught exception. The program output shows it."
+        endLine (RunEnded (EndAborted "")) @?= "End: hdb ended the debug session before the program finished."
         endLine (StopTimeout 60)
           @?= "End: the program did not stop or finish within 60 s. mistnet ended the session."
         endLine (RunEnded (EndFailed (NoHdb (Just "/opt/hdb")))) @?= "End: mistnet failed: cannot find hdb at /opt/hdb"
@@ -53,7 +55,7 @@ renderTests =
         renderSnapshot (SnapshotResult "/work/demo" [] [] "" (RunEnded (EndFailed (NoHdb (Just "/opt/hdb")))))
           @?= "End: mistnet failed: cannot find hdb at /opt/hdb\n"
     , testCase "a program that ran without output says so" $
-        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (RunEnded (EndFinished Nothing)))
+        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (RunEnded EndFinished))
           @?= "Program output: none\n\nEnd: the program finished.\n"
     , testCase "the text of each answer for a breakpoint" $
         mapM_
@@ -93,8 +95,8 @@ renderTests =
         session ProgramRuns
           @?= "The program runs, so there is no stop. Step to wait for a stop, or end the session.\n"
     , testCase "the answers that end a session" $ do
-        session (Moved (OutcomeEnd (EndFinished (Just 0))) "done\n")
-          @?= "New program output:\n  done\n\nEnd: the program finished with exit code 0.\nThe session is over.\n"
+        session (Moved (OutcomeEnd EndFinished) "done\n")
+          @?= "New program output:\n  done\n\nEnd: the program finished.\nThe session is over.\n"
         session (Started [] (OutcomeEnd (EndLoadFailed "Error: x")) "")
           @?= "End: hdb could not load the project. Its output:\n  Error: x\nThe session is over.\n"
         let closed = ClientFailure (Closed ClosedByHdb)
@@ -105,8 +107,9 @@ renderTests =
         session (EvaluatedLast [("x", Typed "1" "Int"), ("y", CouldNotEvaluate closed)] (EndFailed closed) "")
           @?= "Expressions:\n  x :: Int = 1\n  y: mistnet could not evaluate it: hdb closed the connection\n\
               \End: mistnet failed: hdb closed the connection\nThe session is over.\n"
-        session (EvaluatedLast [] (EndFailed (ClientFailure Ended)) "")
-          @?= "End: mistnet failed: the debug session ended\nThe session is over.\n"
+        session (EvaluatedLast [] (EndAborted "Aborted debugger thread: boom\n\nsecond line\n") "")
+          @?= "End: hdb ended the debug session before the program finished. Its last message:\n\
+              \  Aborted debugger thread: boom\n\n  second line\nThe session is over.\n"
         session (EndedOnRequest "")
           @?= "End: mistnet ended the session. The program did not finish.\n"
         session (StartFailed (ExitFailed "hdb: permission denied"))
@@ -133,7 +136,7 @@ renderTests =
     endLine end = last (T.lines (renderSnapshot sample {resultStops = [], resultEnd = end}))
     breakpointLines statuses =
       take (length statuses) . drop 1 . T.lines $
-        renderSnapshot (SnapshotResult "/work/demo" statuses [] "" (RunEnded (EndFinished Nothing)))
+        renderSnapshot (SnapshotResult "/work/demo" statuses [] "" (RunEnded EndFinished))
 
 sample :: SnapshotResult
 sample =

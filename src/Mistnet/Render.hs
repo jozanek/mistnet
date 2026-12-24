@@ -215,10 +215,15 @@ snapshotEndLines stops = \case
 
 renderEnd :: End -> [Text]
 renderEnd = \case
-  EndFinished (Just code) -> ["End: the program finished with exit code " <> tshow code <> "."]
-  EndFinished Nothing -> ["End: the program finished."]
+  EndFinished -> ["End: the program finished."]
+  EndThrew -> ["End: the program ended with an uncaught exception. The program output shows it."]
   EndLoadFailed output -> "End: hdb could not load the project. Its output:" : map (indent "  ") (textLines output)
+  EndAborted message
+    | T.null message -> [aborted]
+    | otherwise -> (aborted <> " Its last message:") : map (indent "  ") (textLines message)
   EndFailed failure -> [failedLine (failureText failure)]
+  where
+    aborted = "End: hdb ended the debug session before the program finished."
 
 failedLine :: Text -> Text
 failedLine problem = "End: mistnet failed: " <> problem

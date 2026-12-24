@@ -58,7 +58,10 @@ mistnet never forces a value that the program has not evaluated yet. In
 hdb 0.15.0.0, a value that throws when hdb forces it ends the debug session
 ([hdb issue #405](https://github.com/well-typed/haskell-debugger/issues/405)).
 So values come only from `--eval`. If an expression throws, the output shows
-the exception, and the session continues.
+the exception, and the session continues. But when a `String` throws in the
+middle, hdb 0.15.0.0 ends the debug session. An example is `show xs` for a
+list with an element that throws. mistnet then shows the last message of
+hdb, which has the cause.
 
 ## Requirements
 
@@ -134,7 +137,7 @@ between the calls of the agent.
 - `session_end`: end the session, and stop the program and hdb.
 
 There is one session at a time. A session ends after 10 minutes without a
-call, when the program finishes, and when the MCP client closes the
+call, when the program or hdb ends it, and when the MCP client closes the
 connection.
 
 The server instructions and the tool descriptions tell the agent to use
@@ -200,10 +203,11 @@ tab of this repository. Do not open a public issue for it.
 - The program cannot read stdin.
 - macOS and Linux only. mistnet uses the `unix` package to stop hdb, and the
   `ps` command if hdb ignores SIGTERM.
-- mistnet does not show the exit code of the program. hdb 0.15.0.0 sends it
-  in an `exited` event just after the `terminated` event, and mistnet stops
-  at `terminated`. So a program that crashes ends with "the program
-  finished". The crash text is in the program output.
+- mistnet does not show the exit code of the program, because hdb 0.15.0.0
+  does not send it. A program that calls `exitWith` ends with "the program
+  ended with an uncaught exception", also with `ExitSuccess`: `exitWith`
+  throws an exception. The program output shows the exception, for example
+  `ExitFailure 3`.
 
 ## Repository
 

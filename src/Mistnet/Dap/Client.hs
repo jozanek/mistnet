@@ -19,6 +19,7 @@ module Mistnet.Dap.Client
   , request
   , disconnect
   , sessionOver
+  , exitCode
   , nextEvent
   , outputSoFar
   , cradleErrorOutput
@@ -81,7 +82,9 @@ data Client = Client
   , clientClosed :: TVar (Maybe CloseReason)
   -- ^ Why the connection closed, if it did.
   , clientEnded :: TVar Bool
-  -- ^ hdb sent a @terminated@ event.
+  -- ^ hdb sent a @terminated@ or an @exited@ event.
+  , clientExitCode :: TVar (Maybe Int)
+  -- ^ The code of the @exited@ event, if hdb sent one.
   , clientSendLock :: MVar ()
   , clientTrace :: Maybe (MVar Handle, Double)
   , clientReader :: MVar ThreadId
@@ -195,6 +198,7 @@ newClient traceFile sock = do
       <*> newTVarIO []
       <*> newTVarIO Nothing
       <*> newTVarIO False
+      <*> newTVarIO Nothing
       <*> newMVar ()
       <*> pure traceTarget
       <*> newEmptyMVar
@@ -253,14 +257,21 @@ exchange c seconds command arguments alsoEnd = do
           | responseSuccess response -> Right (responseBody response)
           | otherwise -> Left (Failed command (responseMessage response))
 
--- | Why hdb can do no more requests, except @disconnect@: 'Closed' when the
--- connection closed, or 'Ended' when hdb sent a @terminated@ event. 'Nothing'
--- while the debug session goes on. This does not wait.
+-- | Why hdb can do no more requests, except @disconnect@: 'Ended' when hdb
+-- sent a @terminated@ or an @exited@ event, or 'Closed' when the connection
+-- closed. When both happened, hdb ended the session first, so the result is
+-- 'Ended'. 'Nothing' while the debug session goes on. This does not wait.
 sessionOver :: Client -> IO (Maybe ClientError)
 sessionOver c = atomically $ do
-  closed <- readTVar (clientClosed c)
   ended <- readTVar (clientEnded c)
-  pure ((Closed <$> closed) <|> (Ended <$ guard ended))
+  closed <- readTVar (clientClosed c)
+  pure ((Ended <$ guard ended) <|> (Closed <$> closed))
+
+-- | The code of the @exited@ event, if hdb has sent one. hdb sends it just
+-- after @terminated@, and before it reads the next request. So 'Nothing'
+-- means that hdb sends no code only after the reply to 'disconnect'.
+exitCode :: Client -> IO (Maybe Int)
+exitCode = readTVarIO . clientExitCode
 
 -- | Wait for the next event. Output events do not count: see 'outputSoFar'.
 nextEvent :: Client -> Seconds -> IO (Either ClientError Event)
@@ -319,7 +330,9 @@ handleMessage c body =
           forM_ (fromBody (eventBody event)) $ \(OutputBody category text) ->
             atomically (modifyTVar' (clientOutput c) (OutputLine category text :))
       | otherwise = atomically $ do
-          when (eventName event == "terminated") (writeTVar (clientEnded c) True)
+          when (eventName event `elem` ["terminated", "exited"]) (writeTVar (clientEnded c) True)
+          when (eventName event == "exited") $
+            forM_ (fromBody (eventBody event)) (writeTVar (clientExitCode c) . Just . exitedCode)
           writeTQueue (clientEvents c) event
     dispatch (IncomingRequest seqNo command) = do
       replySeq <- nextSeq c
