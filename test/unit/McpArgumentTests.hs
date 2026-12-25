@@ -54,6 +54,14 @@ mcpArgumentTests =
                 , requestExpressions = ["an expression"]
                 , requestStopTimeout = 7
                 }
+    , testCase "the stop limit of a snapshot reaches its check" $
+        withSystemTempDirectory "mistnet-arguments" $ \root -> do
+          writeFile (root </> "Main.hs") ""
+          result <- call [("project", toJSON root), ("stops", toJSON (0 :: Int))]
+          case result of
+            Right (Complete ToolResult {toolResultContent = [ContentText text]}) ->
+              text @?= "mistnet: the number of stops must be 1 or more"
+            other -> assertFailure ("expected a text, got " ++ show other)
     , testCase "an array for an integer" $
         call [("stops", toJSON [1 :: Int])]
           >>= expectToolError "mistnet: the argument stops must be an integer, not [1]"

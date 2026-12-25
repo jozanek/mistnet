@@ -50,6 +50,8 @@ optionsTests =
                     }
               , snapshotStops = Just 2
               }
+    , testCase "the flag --break-on-exception stops at all exceptions" $
+        fmap (optionsExceptions . snapshotRunOptions) (parsed ["--break-on-exception"]) @?= Just AllExceptions
     , testCase "without flags, the CLI gives the default options" $
         parsed [] @?= Just (SnapshotOptions defaultRunOptions Nothing)
     , testCase "the default entry file is app/Main.hs" $
