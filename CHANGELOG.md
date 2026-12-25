@@ -1,5 +1,43 @@
 # Changelog for mistnet
 
+## Unreleased
+
+- When the connection to hdb closes at a stop, a debug session now ends at
+  once, and the text says `mistnet failed: hdb closed the connection`.
+  Before, `session_start` and `session_step` said that the session is open,
+  `session_evaluate` kept it open, and only the next step ended it. The
+  answer still has the stop, or the values, that mistnet got.
+- When hdb ends the debug session before the program ends, the text now says
+  `hdb ended the debug session before the program finished`, with the last
+  message of hdb, which has the cause. This holds at a stop and also while
+  the program runs, for `snapshot` and for a session. The exit code of
+  `mistnet snapshot` is 1. Before, the text said that the program finished,
+  or that mistnet ended the session after the last stop, and the exit code
+  was 0.
+- When an uncaught exception ends the program, the text now says `the program
+  ended with an uncaught exception`. Before, it said that the program
+  finished. `exitWith` also throws an exception, so a program that calls it
+  gets this text too. The exit code of `mistnet snapshot` stays 0.
+- For code that imports the library: `Mistnet.Run.Types` no longer exports
+  `fromStackFrame`, `fromVariable` and `fromEvaluateResult`, and
+  `Mistnet.Dap.Client` no longer exports `cradleErrorOutput`. They are inner
+  steps of a run, and no exported name replaces them.
+- For code that imports the library: `newBreakpoints` in
+  `Mistnet.Breakpoints` makes a `Breakpoints` value for one client and one
+  project folder. `replaceBreakpoints` takes this value and the breakpoints,
+  and gives only their states. The value keeps the files where hdb has
+  breakpoints. The module no longer exports `BreakpointFiles`,
+  `noBreakpointFiles`, `outsideProject`, `breakpointPaths`,
+  `pathThroughProject` and `pathHint`.
+- For code that imports the library: `Outcome` has the new constructor
+  `OutcomeLastStop`, `Answer` has `EvaluatedLast`, and `evaluateInRun` also
+  gives the end of the run. `End` has `EndThrew` and `EndAborted`, and
+  `EndFinished` has no exit code. `replaceBreakpoints` gives a `Failure`.
+  `Mistnet.Dap.Client` exports `sessionOver` and `exitCode`.
+- For code that imports the library: `SessionStart` in `Mistnet.Mcp.Tool`
+  now holds a `RunInput`, a new record with the same seven fields. Before,
+  it had the fields itself. `Mistnet.Mcp` now exports `toolOptions`.
+
 ## 0.3.0.0 (2026-12-20)
 
 It works with hdb 0.15.0.0 and GHC 9.14.1 only.

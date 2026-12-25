@@ -6,10 +6,12 @@
 -- rules of a run, and it asks this module in mistnet's own words. The
 -- breakpoints have their own rules, in "Mistnet.Breakpoints".
 --
--- Two rules are for the caller:
+-- Three rules are for the caller:
 --
 -- * hdb answers 'goOn', 'lookAt' and 'evaluateAt' only at a stop.
 -- * A 'StopPoint' is good only until the program goes on.
+-- * 'endDebugSession' is only for a run that started: hdb may not answer
+--   @disconnect@ before that. Send no request after it.
 module Mistnet.Hdb.Dialect
   ( -- * The start
     setUp
@@ -24,6 +26,9 @@ module Mistnet.Hdb.Dialect
   , lookAt
   , evaluateAt
 
+    -- * The end
+  , endDebugSession
+
     -- * Output
   , programOutput
   ) where
@@ -36,8 +41,18 @@ import Data.Maybe (listToMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
-import Mistnet.Breakpoints (BreakpointFiles, noBreakpointFiles, replaceBreakpoints)
-import Mistnet.Dap.Client (Client, OutputLine (..), nextEvent, outputSoFar, replyTimeout, request)
+import Mistnet.Breakpoints (Breakpoints, newBreakpoints, replaceBreakpoints)
+import Mistnet.Dap.Client
+  ( Client
+  , OutputLine (..)
+  , disconnect
+  , exitCode
+  , nextEvent
+  , outputSoFar
+  , replyTimeout
+  , request
+  , sessionOver
+  )
 import Mistnet.Dap.Message hiding (EvaluateResult (..), StackFrame (..), Variable (..))
 import Mistnet.Dap.Message qualified as Dap
 import Mistnet.Run.Types
@@ -47,9 +62,10 @@ import System.FilePath ((</>))
 -- program. hdb takes breakpoints only after the load and before the start.
 -- The first request after @launch@ waits until hdb has loaded the project.
 -- The request must have the real path of the project folder. The result has
--- the state of each breakpoint, and the files where hdb has breakpoints.
-setUp :: Client -> RunRequest -> IO (Either End ([BreakpointStatus], BreakpointFiles))
+-- the breakpoints of this connection, and the state of each breakpoint.
+setUp :: Client -> RunRequest -> IO (Either End (Breakpoints, [BreakpointStatus]))
 setUp client req = do
+  breakpoints <- newBreakpoints client (requestProjectRoot req)
   done <- runExceptT $ do
     ask ClientFailure (request client replyTimeout "initialize" initializeArguments)
     ask ClientFailure (request client loadTime "launch" (launchArguments req))
@@ -57,9 +73,9 @@ setUp client req = do
     ask loadFailure
       $ request client loadTime "setExceptionBreakpoints"
       $ object ["filters" .= exceptionFilters (requestExceptionStops req)]
-    set <- ExceptT (replaceBreakpoints client (requestProjectRoot req) noBreakpointFiles (requestBreakpoints req))
+    statuses <- ExceptT (replaceBreakpoints breakpoints (requestBreakpoints req))
     ask ClientFailure (request client replyTimeout "configurationDone" Null)
-    pure set
+    pure (breakpoints, statuses)
   either (fmap Left . setUpEnd client) (pure . Right) done
   where
     loadTime = requestLoadTimeout req
@@ -78,23 +94,10 @@ setUp client req = do
 -- as a failed reply, with its own text.
 setUpEnd :: Client -> Failure -> IO End
 setUpEnd client = \case
-  ClientFailure Ended -> EndLoadFailed <$> loadOutput client
+  ClientFailure Ended -> EndLoadFailed . T.concat <$> hdbMessages client
   ClientFailure (Failed _ (Just message))
     | Just output <- cradleErrorOutput message -> pure (EndLoadFailed output)
   failure -> pure (EndFailed failure)
-
--- | hdb's own messages so far, without the long list of GHC flags that hdb
--- prints first.
-loadOutput :: Client -> IO Text
-loadOutput client = do
-  output <- outputSoFar client
-  pure $
-    T.concat
-      [ outputLineText line
-      | line <- output
-      , not (isProgramOutput line)
-      , not ("libdir:" `T.isPrefixOf` outputLineText line)
-      ]
 
 -- | hdb reports a failed load of the project (for example a @cabal@ error)
 -- as the text of a Haskell record of hie-bios:
@@ -124,6 +127,18 @@ programOutput client = do
   output <- outputSoFar client
   pure (T.concat [outputLineText line | line <- output, isProgramOutput line])
 
+-- | hdb's own messages so far, oldest first, without the long list of GHC
+-- flags that hdb prints first.
+hdbMessages :: Client -> IO [Text]
+hdbMessages client = do
+  output <- outputSoFar client
+  pure
+    [ outputLineText line
+    | line <- output
+    , not (isProgramOutput line)
+    , not ("libdir:" `T.isPrefixOf` outputLineText line)
+    ]
+
 -- | Output with another category, or without one, is a message of hdb.
 isProgramOutput :: OutputLine -> Bool
 isProgramOutput line = outputLineCategory line `elem` [Just "stdout", Just "stderr"]
@@ -133,8 +148,9 @@ data Wait
   = Stopped StopPoint
   | -- | No stop and no end within the timeout.
     StillRunning Seconds
-  | -- | The program finished, or the wait failed.
-    WaitEnded End
+  | -- | No stop will come: the debug session ended, or the wait failed.
+    -- 'endDebugSession' decides how the run ended.
+    NoStop Failure
 
 -- | Where the program stopped: hdb needs it to look at the stop and to go on.
 data StopPoint = StopPoint
@@ -142,30 +158,27 @@ data StopPoint = StopPoint
   , pointReason :: Text
   }
 
--- | Wait for a stop or for the end of the program. Other events do not
--- count, and they do not extend the timeout.
+-- | Wait for a stop or for the end of the debug session: a @terminated@ or
+-- an @exited@ event, in any order. Other events do not count, and they do
+-- not extend the timeout.
 waitForStop :: Client -> Seconds -> IO Wait
 waitForStop client seconds = do
   deadline <- (+ fromIntegral seconds) <$> getMonotonicTime
-  let loop exitCode = do
+  let loop = do
         now <- getMonotonicTime
         if now >= deadline
-          then pure (timedOut exitCode)
+          then pure (StillRunning seconds)
           else do
             event <- nextEvent client (max 1 (ceiling (deadline - now)))
             case event of
-              Left (NoEvent _) -> pure (timedOut exitCode)
-              Left err -> pure (failed (ClientFailure err))
+              Left (NoEvent _) -> pure (StillRunning seconds)
+              Left err -> pure (NoStop (ClientFailure err))
               Right e -> case eventName e of
-                "stopped" -> pure (either failed Stopped (stopPoint (eventBody e)))
-                "exited" -> loop (either (const exitCode) (Just . exitedCode) (fromBody (eventBody e)))
-                "terminated" -> pure (WaitEnded (EndFinished exitCode))
-                _ -> loop exitCode
-      failed = WaitEnded . EndFailed
-      -- An exit code without a terminated event still means that the program finished.
-      timedOut (Just code) = WaitEnded (EndFinished (Just code))
-      timedOut Nothing = StillRunning seconds
-  loop Nothing
+                "stopped" -> pure (either NoStop Stopped (stopPoint (eventBody e)))
+                "exited" -> pure (NoStop (ClientFailure Ended))
+                "terminated" -> pure (NoStop (ClientFailure Ended))
+                _ -> loop
+  loop
 
 -- | Read the body of a @stopped@ event.
 stopPoint :: Value -> Either Failure StopPoint
@@ -181,9 +194,7 @@ goOn :: Client -> StopPoint -> Seconds -> Resume -> IO Wait
 goOn client point seconds how = do
   sent <- request client replyTimeout command (threadArguments point)
   case sent of
-    -- The program ended at once. The terminated event waits in the queue.
-    Left Ended -> waitForStop client seconds
-    Left err -> pure (WaitEnded (EndFailed (ClientFailure err)))
+    Left err -> pure (NoStop (ClientFailure err))
     Right _ -> waitForStop client seconds
   where
     command = case how of
@@ -224,6 +235,34 @@ evaluateAt client point expressions = do
   case frames of
     Left problem -> pure [(expression, CouldNotEvaluate problem) | expression <- expressions]
     Right list -> evaluateAll client (topFrame list) expressions
+
+-- | Send @disconnect@, and decide how the run ended. The failure is what
+-- mistnet saw. When hdb ended the debug session, hdb knows more, so its
+-- word counts. hdb 0.15.0.0 sends @terminated@ in two cases:
+--
+-- * The program ended. Then hdb sends an @exited@ event just after it.
+-- * hdb's own debugger thread died, for example when a value threw while hdb
+--   read it. Then hdb sends no @exited@ event.
+--
+-- hdb sends both events before it reads the next request. So the reply to
+-- @disconnect@ shows that no @exited@ event will come.
+endDebugSession :: Client -> Failure -> IO End
+endDebugSession client failure = do
+  -- Ask before the disconnect: that also ends the debug session.
+  over <- sessionOver client
+  disconnect client
+  if over == Just Ended then endByHdb client else pure (EndFailed failure)
+
+-- | How the run ended, when hdb ended the debug session. The codes are
+-- hdb's own, not the exit codes of the program: 0 when @main@ returned, 42
+-- when the program threw an exception, also for @exitWith@, and 43 when hdb
+-- could not run the program.
+endByHdb :: Client -> IO End
+endByHdb client =
+  exitCode client >>= \case
+    Just 0 -> pure EndFinished
+    Just 42 -> pure EndThrew
+    _ -> EndAborted . last . ("" :) <$> hdbMessages client
 
 -- | The stack at the stop, top frame first.
 stackOf :: Client -> StopPoint -> IO (Either Failure [Dap.StackFrame])

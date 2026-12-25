@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The core against a scripted DAP peer ("ScriptedPeer"). These tests need
@@ -22,6 +23,7 @@ import Data.Aeson (FromJSON, Key, Value (..), object, withObject, (.:), (.=))
 import Data.Aeson.Types (parseMaybe)
 import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Text (Text)
+import Mistnet.Run (evaluateInRun, finishRun, setRunBreakpoints, stepRun, withRun)
 import Mistnet.Run.Types
 import Mistnet.Session
 import Mistnet.Snapshot
@@ -44,10 +46,7 @@ scriptedTests =
                   ++ stopSteps root
                   ++ [ on
                          "continue"
-                         [ Respond Null
-                         , Emit "output" (object ["category" .= String "stdout", "output" .= String "done\n"])
-                         , Emit "terminated" Null
-                         ]
+                         (Respond Null : output "stdout" "done\n" : programReturns)
                      , disconnected
                      ]
           scripted <- runScripted root (\r -> r {requestBreakpoints = [spec]}) 5 script
@@ -56,7 +55,7 @@ scriptedTests =
           resultBreakpoints result @?= [BreakpointStatus spec (Verified (Just 5))]
           resultStops result @?= [firstStop root]
           resultOutput result @?= "done\n"
-          resultEnd result @?= RunEnded (EndFinished Nothing)
+          resultEnd result @?= RunEnded EndFinished
     , testCase "the peer reports a request that the script does not expect" $
         withProject $ \root -> do
           scripted <- runScripted root id 1 [on "initialize" [Respond (object [])]]
@@ -67,7 +66,7 @@ scriptedTests =
         withProject $ \root -> do
           let link = takeDirectory root </> "link"
           createDirectoryLink root link
-          scripted <- runScripted link id 1 (startUp [] [Emit "terminated" Null] ++ [disconnected])
+          scripted <- runScripted link id 1 (startUp [] programReturns ++ [disconnected])
           scriptedReport scripted @?= []
           resultProjectRoot (scriptedResult scripted) @?= root
           [(argument "projectRoot" arguments, argument "entryFile" arguments) | ("launch", arguments) <- scriptedRequests scripted]
@@ -79,9 +78,7 @@ scriptedTests =
                 , on "launch" [Respond Null, Emit "initialized" Null]
                 , on
                     "setExceptionBreakpoints"
-                    [ Emit "output" (object ["category" .= String "console", "output" .= String "cannot load\n"])
-                    , Emit "terminated" Null
-                    ]
+                    [output "console" "cannot load\n", Emit "terminated" Null]
                 ]
           scripted <- runScripted root id 1 script
           scriptedReport scripted @?= []
@@ -96,10 +93,54 @@ scriptedTests =
           resultEnd (scriptedResult scripted) @?= RunEnded (EndFailed NoThread)
     , testCase "an exited event without a terminated event still ends the run" $
         withProject $ \root -> do
-          let script = startUp [] [Emit "exited" (object ["exitCode" .= int 3])] ++ [disconnected]
-          scripted <- runScripted root (\r -> r {requestStopTimeout = 1}) 1 script
+          let script = startUp [] [exited 0] ++ [disconnected]
+          scripted <- runScripted root id 1 script
           scriptedReport scripted @?= []
-          resultEnd (scriptedResult scripted) @?= RunEnded (EndFinished (Just 3))
+          resultEnd (scriptedResult scripted) @?= RunEnded EndFinished
+    , testGroup
+        "the exited event says how the program ended"
+        [ testCase name $
+            withProject $ \root -> do
+              let script = startUp [] (output "console" "the last message\n" : Emit "terminated" Null : codes) ++ [disconnected]
+              scripted <- runScripted root id 1 script
+              scriptedReport scripted @?= []
+              resultEnd (scriptedResult scripted) @?= RunEnded end
+        | (name, codes, end) <-
+            [ ("main returned", [exited 0], EndFinished)
+            , ("the program threw an exception", [exited 42], EndThrew)
+            , ("hdb could not run the program", [exited 43], EndAborted "the last message\n")
+            , ("no exited event: hdb ended the debug session", [], EndAborted "the last message\n")
+            ]
+        ]
+    , testCase "hdb ends the debug session while the program goes on" $
+        withProject $ \root -> do
+          -- hdb answers continue at once. Then it sends a second reply to
+          -- the same request, with the error.
+          let script = atFirstStop root ++ [on "continue" (Respond Null : hdbAborts ++ [Refuse hdbCause]), disconnected]
+          scripted <- runScripted root id 2 script
+          scriptedReport scripted @?= []
+          let result = scriptedResult scripted
+          resultStops result @?= [firstStop root]
+          resultOutput result @?= ""
+          resultEnd result @?= RunEnded (EndAborted hdbCause)
+    , testCase "hdb ends the debug session during a request at a stop, and also refuses the request" $
+        withProject $ \root -> do
+          let script = atFirstStop root ++ [on "evaluate" (hdbAborts ++ [Refuse hdbCause]), disconnected]
+          scripted <- runScripted root (\r -> r {requestExpressions = ["x"]}) 2 script
+          scriptedReport scripted @?= []
+          let result = scriptedResult scripted
+          -- The value is not the same in each run: mistnet sees the end of
+          -- the session or the refused request first. The end is the same.
+          map fst (concatMap stopValues (resultStops result)) @?= ["x"]
+          resultEnd result @?= RunEnded (EndAborted hdbCause)
+    , testCase "the program ends while mistnet looks at a stop" $
+        withProject $ \root -> do
+          let script = atFirstStop root ++ [on "evaluate" programReturns, disconnected]
+          scripted <- runScripted root (\r -> r {requestExpressions = ["x"]}) 1 script
+          scriptedReport scripted @?= []
+          let result = scriptedResult scripted
+          resultStops result @?= [(firstStop root) {stopValues = [("x", CouldNotEvaluate (ClientFailure Ended))]}]
+          resultEnd result @?= RunEnded EndFinished
     , testCase "the connection closes during the load of the project" $
         withProject $ \root -> do
           let script = [on "initialize" [Respond (object [])], on "launch" [Hangup]]
@@ -148,7 +189,7 @@ scriptedTests =
         withProject $ \root -> do
           let lib = takeDirectory root </> "lib" </> "Lib.hs"
               script =
-                startUp [on "setBreakpoints" [breakpointReply False], on "setBreakpoints" [breakpointReply True]] [Emit "terminated" Null]
+                startUp [on "setBreakpoints" [breakpointReply False], on "setBreakpoints" [breakpointReply True]] programReturns
                   ++ [disconnected]
           scripted <- runScripted root (\r -> r {requestBreakpoints = [breakpointAt lib 5]}) 1 script
           scriptedReport scripted @?= []
@@ -160,7 +201,7 @@ scriptedTests =
           let absolute = root </> "app" </> "Main.hs"
               specs = [breakpointAt "app/Main.hs" 7, breakpointAt absolute 17, breakpointAt "app/../app/Main.hs" 9]
               script =
-                startUp (setting [[Just 7], [Just 17], [Just 9]]) [Emit "terminated" Null]
+                startUp (setting [[Just 7], [Just 17], [Just 9]]) programReturns
                   ++ [disconnected]
           scripted <- runScripted root (\r -> r {requestBreakpoints = specs}) 1 script
           scriptedReport scripted @?= []
@@ -178,7 +219,7 @@ scriptedTests =
               -- mistnet keeps the first reply: the second one has a message.
               second = Respond (object ["breakpoints" .= [object ["verified" .= False, "message" .= String "other"]]])
               script =
-                startUp [on "setBreakpoints" [breakpointReply False], on "setBreakpoints" [second]] [Emit "terminated" Null]
+                startUp [on "setBreakpoints" [breakpointReply False], on "setBreakpoints" [second]] programReturns
                   ++ [disconnected]
           scripted <- runScripted root (\r -> r {requestBreakpoints = [breakpointAt lib 5]}) 1 script
           scriptedReport scripted @?= []
@@ -195,7 +236,7 @@ scriptedTests =
           let lib = takeDirectory root </> "lib" </> "Lib.hs"
               answerFor paths reply = do
                 -- The same reply for each path of the file that mistnet tries.
-                let script = startUp (replicate paths (on "setBreakpoints" [Respond reply])) [Emit "terminated" Null] ++ [disconnected]
+                let script = startUp (replicate paths (on "setBreakpoints" [Respond reply])) programReturns ++ [disconnected]
                 scripted <- runScripted root (\r -> r {requestBreakpoints = [breakpointAt lib 5]}) 1 script
                 scriptedReport scripted @?= []
                 pure (map statusAnswer (resultBreakpoints (scriptedResult scripted)))
@@ -215,13 +256,28 @@ scriptedTests =
               script =
                 startUp
                   [on "setBreakpoints" [Respond (breakpointsReply some)] | some <- [[Nothing], [Nothing], [], [Nothing]]]
-                  [Emit "terminated" Null]
+                  programReturns
                   ++ [disconnected]
           scripted <- runScripted root (\r -> r {requestBreakpoints = specs}) 1 script
           scriptedReport scripted @?= []
           map statusAnswer (resultBreakpoints (scriptedResult scripted)) @?= [NoAnswer, CannotStop Nothing]
           -- mistnet sets no breakpoints together: hdb verified none.
           setRequests (scriptedRequests scripted) @?= [(Just lib, [6]), (Just lib, [2]), (Just through, [6]), (Just through, [2])]
+    , testGroup
+        "the paths of a breakpoint file, and its hint, when hdb verifies nothing"
+        [ testCase name $
+            withProject $ \root -> do
+              let base = takeDirectory root
+                  (file, paths, hint) = pathsAndHint base root
+                  spec = breakpointAt file 5
+                  script = startUp (replicate (length paths) (on "setBreakpoints" [breakpointReply False])) [Emit "terminated" Null] ++ [disconnected]
+              createDirectoryLink (base </> "lib") (base </> "link")
+              scripted <- runScripted root (\r -> r {requestBreakpoints = [spec]}) 1 script
+              scriptedReport scripted @?= []
+              setRequests (scriptedRequests scripted) @?= [(Just path, [5]) | path <- paths]
+              resultBreakpoints (scriptedResult scripted) @?= [BreakpointStatus spec (CannotStop hint)]
+        | (name, pathsAndHint) <- breakpointPathCases
+        ]
     , testCase "the last breakpoint at a place replaces the earlier ones" $
         withProject $ \root -> do
           answers <-
@@ -232,7 +288,7 @@ scriptedTests =
           let lib = takeDirectory root </> "lib" </> "Lib.hs"
               specs = [inMain 12, breakpointAt lib 12]
               reply = on "setBreakpoints" [Respond (breakpointsReply [Just 12])]
-              script = startUp [reply, reply] [Emit "terminated" Null] ++ [disconnected]
+              script = startUp [reply, reply] programReturns ++ [disconnected]
           scripted <- runScripted root (\r -> r {requestBreakpoints = specs}) 1 script
           scriptedReport scripted @?= []
           map statusAnswer (resultBreakpoints (scriptedResult scripted)) @?= [Verified (Just 12), Verified (Just 12)]
@@ -294,19 +350,50 @@ scriptedTests =
             -- and the third sets the new one in another file. In the same
             -- file, the new request alone would replace the old breakpoint.
             setRequests requests @?= [(Just main, [5]), (Just main, []), (Just lib, [9])]
+    , testCase "hdb refuses a breakpoint request during the set-up" $
+        withProject $ \root -> do
+          end <- endOfSetUp root [Refuse "no"]
+          end @?= RunEnded (EndFailed (ClientFailure (Failed "setBreakpoints" (Just "no"))))
+    , testCase "a terminated event during a breakpoint request of the set-up is a failed load" $
+        withProject $ \root -> do
+          end <-
+            endOfSetUp
+              root
+              [ Emit "output" (object ["category" .= String "console", "output" .= String "cannot load\n"])
+              , Emit "terminated" Null
+              ]
+          end @?= RunEnded (EndLoadFailed "cannot load\n")
+    , testCase "a reply to a breakpoint request that mistnet cannot read ends the set-up" $
+        withProject $ \root ->
+          endOfSetUp root [Respond (object [])] >>= \case
+            RunEnded (EndFailed (UnreadableReply "setBreakpoints" _)) -> pure ()
+            other -> assertFailure ("expected an unreadable reply, got " ++ show other)
+    , testCase "hdb refuses a breakpoint request of a session" $
+        withProject $ \root -> do
+          let script = atFirstStop root ++ [on "setBreakpoints" [Refuse "no"], disconnected]
+          withPeer script $ \peer -> do
+            sessions <- newSessionsWith (peerConnector peer) 600
+            flip finally (closeSessions sessions) $ do
+              _ <- startSession sessions (scriptedRequest root)
+              set <- setSessionBreakpoints sessions [inMain 5]
+              set @?= Reply root (Moved (OutcomeEnd (EndFailed (ClientFailure (Failed "setBreakpoints" (Just "no"))))) "")
+              after <- stepSession sessions ResumeContinue
+              after @?= NoSession ExitEnded
+            peerReport peer >>= (@?= [])
     , testCase "a session steps to the end of the program" $
         withProject $ \root -> do
-          let script = atFirstStop root ++ [on "continue" [Respond Null, Emit "terminated" Null], disconnected]
+          let script = atFirstStop root ++ [on "continue" (Respond Null : programReturns), disconnected]
           withPeer script $ \peer -> do
             sessions <- newSessionsWith (peerConnector peer) 600
             flip finally (closeSessions sessions) $ do
               started <- startSession sessions (scriptedRequest root)
               started @?= Reply root (Started [] (OutcomeStop 1 (firstStop root)) "")
               moved <- stepSession sessions ResumeContinue
-              moved @?= Reply root (Moved (OutcomeEnd (EndFinished Nothing)) "")
+              moved @?= Reply root (Moved (OutcomeEnd EndFinished) "")
               after <- stepSession sessions ResumeContinue
               after @?= NoSession ExitEnded
             peerReport peer >>= (@?= [])
+    , testGroup "hdb goes away at a stop" (concatMap goneAtStop [lostConnection, endedDebugSession])
     , testCase "while the program runs, a session sends no request that needs a stop, and no disconnect" $
         withProject $ \root -> do
           -- No stop and no end: after the reply to configurationDone, the peer is silent.
@@ -324,17 +411,106 @@ scriptedTests =
             peerReport peer >>= (@?= [])
     ]
 
+-- | A way in which hdb goes away while mistnet waits for a reply.
+data Gone = Gone
+  { goneName :: String
+  , goneActions :: [Action]
+  , goneError :: ClientError
+  -- ^ What the request at the stop gives.
+  , goneEnd :: End
+  , goneAfter :: [Step]
+  -- ^ The requests that the peer still gets.
+  }
+
+lostConnection :: Gone
+lostConnection =
+  Gone "the connection closes" [Hangup] (Closed ClosedByHdb) (EndFailed (ClientFailure (Closed ClosedByHdb))) []
+
+-- | The connection stays open, so the peer would report a @continue@ here.
+endedDebugSession :: Gone
+endedDebugSession = Gone "hdb ends the debug session" hdbAborts Ended (EndAborted hdbCause) [disconnected]
+
+-- | The run ends as failed, and the snapshot and the session say the same.
+goneAtStop :: Gone -> [TestTree]
+goneAtStop gone =
+  [ testCase (goneName gone <> ": a snapshot ends at stop limit " <> show limit) $
+      withProject $ \root -> do
+        scripted <-
+          runScripted root (\r -> r {requestExpressions = ["x", "y"]}) limit $
+            atFirstStop root ++ [evaluated, on "evaluate" (goneActions gone)] ++ goneAfter gone
+        scriptedReport scripted @?= []
+        resultStops (scriptedResult scripted) @?= [(firstStop root) {stopValues = values}]
+        resultEnd (scriptedResult scripted) @?= RunEnded end
+  | limit <- [1, 2]
+  ]
+    ++ [ testCase (goneName gone <> ": the start of a session") $
+           inSession (const (startUp [] [stopped] ++ lost)) $ \root sessions started -> do
+             started @?= Reply root (Started [] (OutcomeLastStop 1 (emptyStop root) end) "")
+             isOver sessions
+       , testCase (goneName gone <> ": a step of a session") $
+           inSession (\root -> atFirstStop root ++ [on "next" [Respond Null, stopped]] ++ lost) $ \root sessions _ -> do
+             moved <- stepSession sessions ResumeNext
+             moved @?= Reply root (Moved (OutcomeLastStop 2 (emptyStop root) end) "")
+             isOver sessions
+       , testCase (goneName gone <> ": an evaluation in a session keeps the values before it")
+           $ inSession
+             (\root -> atFirstStop root ++ take 1 (stopSteps root) ++ [evaluated, on "evaluate" (goneActions gone)] ++ goneAfter gone)
+           $ \root sessions _ -> do
+             answer <- evaluateInSession sessions ["x", "y"]
+             answer @?= Reply root (EvaluatedLast values end "")
+             isOver sessions
+       , testCase (goneName gone <> ": an evaluation without expressions") $
+           inSession (\root -> atFirstStop root ++ lost) $ \root sessions _ -> do
+             answer <- evaluateInSession sessions []
+             answer @?= Reply root (EvaluatedLast [] end "")
+             isOver sessions
+       , testCase (goneName gone <> ": a change of the breakpoints in a session") $
+           inSession (\root -> atFirstStop root ++ [on "setBreakpoints" (goneActions gone)] ++ goneAfter gone) $ \root sessions _ -> do
+             answer <- setSessionBreakpoints sessions [inMain 5]
+             answer @?= Reply root (Moved (OutcomeEnd end) "")
+             isOver sessions
+       , testCase (goneName gone <> ": a run that is over keeps its end") $
+           withProject $ \root ->
+             withPeer (atFirstStop root ++ lost) $ \peer -> do
+               withRun (peerConnector peer) (scriptedRequest root) $ \run _ _ -> do
+                 evaluateInRun run [] >>= (@?= Just ([], Just end))
+                 setRunBreakpoints run [inMain 5] >>= (@?= Just (Left end))
+                 stepRun run ResumeContinue >>= (@?= OutcomeEnd end)
+                 finishRun run >>= (@?= "")
+               peerReport peer >>= (@?= [])
+       ]
+  where
+    failure = ClientFailure (goneError gone)
+    end = goneEnd gone
+    evaluated =
+      on "evaluate" [Respond (object ["result" .= String "3", "type" .= String "Int", "variablesReference" .= int 0])]
+    values = [("x", Typed "3" "Int"), ("y", CouldNotEvaluate failure)]
+    lost = on "stackTrace" (goneActions gone) : goneAfter gone
+    emptyStop root = (firstStop root) {stopFrames = [], stopLocals = [], stopProblems = [failure]}
+    isOver sessions = stepSession sessions ResumeContinue >>= (@?= NoSession ExitEnded)
+    inSession :: (FilePath -> Script) -> (FilePath -> Sessions -> Reply -> IO ()) -> IO ()
+    inSession script check =
+      withProject $ \root ->
+        withPeer (script root) $ \peer -> do
+          sessions <- newSessionsWith (peerConnector peer) 600
+          flip finally (closeSessions sessions) $
+            startSession sessions (scriptedRequest root) >>= check root sessions
+          peerReport peer >>= (@?= [])
+
 -- | The requests of a run before the program starts, in the order of
 -- mistnet: the breakpoint steps come between the exception breakpoints and
 -- @configurationDone@. The actions go after the reply to @configurationDone@.
 startUp :: [Step] -> [Action] -> [Step]
 startUp breakpointSteps afterStart =
+  beforeBreakpoints ++ breakpointSteps ++ [on "configurationDone" (Respond Null : afterStart)]
+
+-- | The requests of a run before its first @setBreakpoints@ request.
+beforeBreakpoints :: [Step]
+beforeBreakpoints =
   [ on "initialize" [Respond (object [])]
   , on "launch" [Respond Null, Emit "initialized" Null]
   , on "setExceptionBreakpoints" [Respond (object [])]
   ]
-    ++ breakpointSteps
-    ++ [on "configurationDone" (Respond Null : afterStart)]
 
 -- | A run without breakpoints, up to the first stop, and the requests that
 -- mistnet sends at it.
@@ -344,6 +520,26 @@ atFirstStop root = startUp [] [stopped] ++ stopSteps root
 -- | The end of a run that sends @disconnect@.
 disconnected :: Step
 disconnected = on "disconnect" [Respond Null]
+
+-- | hdb's events when @main@ returned.
+programReturns :: [Action]
+programReturns = [Emit "terminated" Null, exited 0]
+
+exited :: Int -> Action
+exited code = Emit "exited" (object ["exitCode" .= int code])
+
+-- | hdb's events when its own debugger thread died: the cause, and then the
+-- end of the debug session, without an @exited@ event. Real hdb also refuses
+-- the request that it worked on.
+hdbAborts :: [Action]
+hdbAborts = [output "console" hdbCause, Emit "terminated" Null]
+
+hdbCause :: Text
+hdbCause = "Aborted debugger thread: boom\n"
+
+-- | An @output@ event with this category and text.
+output :: Text -> Text -> Action
+output category text = Emit "output" (object ["category" .= category, "output" .= text])
 
 -- | The reply to a @setBreakpoints@ request with one breakpoint. A breakpoint
 -- that is verified is at line 5.
@@ -368,6 +564,50 @@ setting :: [[Maybe Int]] -> [Step]
 setting replies = [on "setBreakpoints" [Respond (breakpointsReply some)] | some <- replies ++ together]
   where
     together = [concat replies | length replies > 1, any (any isJust) replies]
+
+-- | The files of breakpoints, each with its name in the tests. The function
+-- takes the folder that holds the project folder, and the project folder. It
+-- gives the file as the user writes it, the paths that mistnet tries in this
+-- order, and the hint. @link@ is a symbolic link to @lib@. mistnet tries
+-- paths of files that do not exist too.
+breakpointPathCases :: [(String, FilePath -> FilePath -> (FilePath, [FilePath], Maybe PathHint))]
+breakpointPathCases =
+  [ ("a relative path", \_ root -> ("src/A.hs", [root </> "src/A.hs"], Nothing))
+  , ("a relative path with ..", \_ root -> ("../lib/Lib.hs", [root </> "../lib/Lib.hs"], Just TryAbsolutePath))
+  , ("an absolute path inside the project folder", \_ root -> (root </> "src/A.hs", [root </> "src/A.hs"], Nothing))
+  ,
+    ( "an absolute path next to the project folder"
+    , \base root -> (base </> "lib/Lib.hs", [base </> "lib/Lib.hs", root </> "../lib/Lib.hs"], Just TryCabalProjectPath)
+    )
+  ,
+    ( "an absolute path further away"
+    , \base root ->
+        let other = takeDirectory base </> "mistnet-other/lib/Lib.hs"
+         in (other, [other, root </> "../../mistnet-other/lib/Lib.hs"], Just TryCabalProjectPath)
+    )
+  ,
+    ( "a folder with the same start as the project folder"
+    , \_ root -> (root ++ "2/A.hs", [root ++ "2/A.hs", root </> "../proj2/A.hs"], Just TryCabalProjectPath)
+    )
+  ,
+    ( "an absolute path behind a symbolic link"
+    , \base root ->
+        ( base </> "link/Lib.hs"
+        , [base </> "link/Lib.hs", base </> "lib/Lib.hs", root </> "../lib/Lib.hs"]
+        , Just TryCabalProjectPath
+        )
+    )
+  ]
+
+-- | The end of a run with one breakpoint, when hdb does these actions for
+-- its request. The program does not start, so mistnet sends no request after
+-- it.
+endOfSetUp :: FilePath -> [Action] -> IO SnapshotEnd
+endOfSetUp root actions = do
+  let script = beforeBreakpoints ++ [on "setBreakpoints" actions]
+  scripted <- runScripted root (\r -> r {requestBreakpoints = [inMain 5]}) 1 script
+  scriptedReport scripted @?= []
+  pure (resultEnd (scriptedResult scripted))
 
 -- | A breakpoint in @app/Main.hs@.
 inMain :: Int -> BreakpointSpec
@@ -449,7 +689,7 @@ runScripted root change limit script =
 -- replies of hdb to a request with only this breakpoint.
 answersOf :: FilePath -> [(BreakpointSpec, [Maybe Int])] -> IO [BreakpointAnswer]
 answersOf root breakpoints = do
-  let script = startUp (setting (map snd breakpoints)) [Emit "terminated" Null] ++ [disconnected]
+  let script = startUp (setting (map snd breakpoints)) programReturns ++ [disconnected]
   scripted <- runScripted root (\r -> r {requestBreakpoints = map fst breakpoints}) 1 script
   scriptedReport scripted @?= []
   pure (map statusAnswer (resultBreakpoints (scriptedResult scripted)))

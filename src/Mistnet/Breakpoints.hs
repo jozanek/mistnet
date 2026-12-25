@@ -13,30 +13,24 @@
 --   no link to its breakpoint. So mistnet first sends each breakpoint of a
 --   file alone: all replies to this request are for this breakpoint.
 -- * hdb compares paths as text (hdb issue #422). So mistnet tries each form
---   of the path of a file ('breakpointPaths') until hdb shows that it knows
---   the file: it verifies a breakpoint, or it sends no reply for one. When
---   no form shows this, a breakpoint in a file outside the project folder
---   gets a hint ('pathHint').
+--   of the path of a file until hdb shows that it knows the file: it verifies
+--   a breakpoint, or it sends no reply for one. When no form shows this, a
+--   breakpoint in a file outside the project folder gets a 'PathHint'.
 -- * hdb keeps one breakpoint for each place where it can stop: the last one.
 --   So mistnet compares the places in the replies, and marks a breakpoint
 --   when a later one has its place.
--- * The files where hdb has breakpoints are a value ('BreakpointFiles'). A
---   later call removes the breakpoints of these files.
+-- * A connection to hdb has one 'Breakpoints' value. It keeps the files where
+--   hdb has breakpoints, and a later call removes the breakpoints of these
+--   files.
 module Mistnet.Breakpoints
   ( -- * Syntax
     parseBreakpointSpec
   , renderBreakpointSpec
 
     -- * Setting
-  , BreakpointFiles
-  , noBreakpointFiles
+  , Breakpoints
+  , newBreakpoints
   , replaceBreakpoints
-
-    -- * Paths
-  , outsideProject
-  , breakpointPaths
-  , pathThroughProject
-  , pathHint
   ) where
 
 import Control.Monad (forM, forM_, void, when)
@@ -44,6 +38,7 @@ import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
 import Data.Aeson (Value, object, (.=))
 import Data.Char (isDigit, isSpace)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (nub, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, mapMaybe, maybeToList)
@@ -108,30 +103,35 @@ renderBreakpointSpec spec =
     <> maybe "" ((" skip " <>) . tshow) (breakpointSkip spec)
     <> maybe "" (" if " <>) (breakpointCondition spec)
 
--- | The files where hdb has breakpoints, by the path that mistnet sent.
-newtype BreakpointFiles = BreakpointFiles [FilePath]
+-- | The breakpoints that hdb has, at the other end of one connection.
+data Breakpoints = Breakpoints
+  { breakpointsClient :: Client
+  , breakpointsRoot :: FilePath
+  -- ^ The real path of the project folder.
+  , breakpointsFiles :: IORef [FilePath]
+  -- ^ The files where hdb has breakpoints now, by the path that mistnet sent.
+  }
 
--- | No breakpoints in hdb: the state at the start of a run.
-noBreakpointFiles :: BreakpointFiles
-noBreakpointFiles = BreakpointFiles []
+-- | The breakpoints of a new connection: hdb has none. Give the real path of
+-- the project folder.
+newBreakpoints :: Client -> FilePath -> IO Breakpoints
+newBreakpoints client root = Breakpoints client root <$> newIORef []
 
--- | Replace all breakpoints in hdb: remove the breakpoints of the files in
--- 'BreakpointFiles', and set the breakpoints of the specs. The result has
--- the state of each spec, in the order of the specs, and the files where
--- hdb has breakpoints now. Call this only when hdb can answer, not while the
--- program runs.
-replaceBreakpoints ::
-  Client ->
-  -- | The real path of the project folder.
-  FilePath ->
-  BreakpointFiles ->
-  [BreakpointSpec] ->
-  IO (Either Failure ([BreakpointStatus], BreakpointFiles))
-replaceBreakpoints client root (BreakpointFiles old) specs = runExceptT $ do
-  forM_ old $ \path ->
-    withExceptT ClientFailure (ExceptT (request client replyTimeout "setBreakpoints" (setBreakpointsArguments path [])))
-  (statuses, files) <- setAll client root specs
-  pure (statuses, BreakpointFiles files)
+-- | Replace all breakpoints in hdb: remove the ones of the last call, and set
+-- the breakpoints of the specs. The result has the state of each spec, in the
+-- order of the specs. The failure is a 'ClientFailure' or an
+-- 'UnreadableReply'. After a failure, end the run: hdb can have a part of the
+-- breakpoints. Call this only when hdb can answer, not while the program
+-- runs.
+replaceBreakpoints :: Breakpoints -> [BreakpointSpec] -> IO (Either Failure [BreakpointStatus])
+replaceBreakpoints breakpoints specs = runExceptT $ do
+  old <- liftIO (readIORef (breakpointsFiles breakpoints))
+  forM_ old $ \path -> setBreakpoints client path []
+  (statuses, files) <- setAll client (breakpointsRoot breakpoints) specs
+  liftIO (writeIORef (breakpointsFiles breakpoints) files)
+  pure statuses
+  where
+    client = breakpointsClient breakpoints
 
 -- | Set the breakpoints. For each file: one request for each breakpoint
 -- alone, to get its replies, and then one request with all of them, because
@@ -165,15 +165,8 @@ setAll client root specs = do
   where
     send :: FilePath -> [BreakpointSpec] -> ExceptT Failure IO [BreakpointResult]
     send path some = do
-      body <-
-        withExceptT ClientFailure
-          $ ExceptT
-          $ request client replyTimeout "setBreakpoints"
-          $ setBreakpointsArguments path some
-      either
-        (throwE . UnreadableReply "setBreakpoints" . T.pack)
-        pure
-        (fieldOf "breakpoints" body)
+      body <- setBreakpoints client path some
+      either (throwE . UnreadableReply "setBreakpoints" . T.pack) pure (fieldOf "breakpoints" body)
     -- hdb compares paths as text (hdb issue #422). So try each form of the
     -- path until hdb knows the file. Without such a form, keep the replies
     -- for the first one.
@@ -235,6 +228,15 @@ markReplaced breakpoints = zipWith mark [0 :: Int ..] breakpoints
     mark i (_, place, answer) = case place >>= (`Map.lookup` keptAt) of
       Just (kept, later) | kept /= i -> Replaced later
       _ -> answer
+
+-- | Send a @setBreakpoints@ request, and give the body of its reply. The
+-- request replaces all breakpoints of the path.
+setBreakpoints :: Client -> FilePath -> [BreakpointSpec] -> ExceptT Failure IO Value
+setBreakpoints client path specs =
+  withExceptT ClientFailure
+    $ ExceptT
+    $ request client replyTimeout "setBreakpoints"
+    $ setBreakpointsArguments path specs
 
 setBreakpointsArguments :: FilePath -> [BreakpointSpec] -> Value
 setBreakpointsArguments path specs =

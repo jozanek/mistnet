@@ -76,7 +76,10 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
       breakpointSection statuses ++ outcomeLines outcome (startOutput outcome output) ++ note outcome
     answerLines (StartFailed exit) = [failedLine (startFailure exit), "The session is over."]
     answerLines (Moved outcome output) = outcomeLines outcome (newOutputSection output)
-    answerLines (Evaluated values) = "Expressions:" : concatMap (indentBlock "  " . valueText) values
+    answerLines (Evaluated values) = valueLines values
+    answerLines (EvaluatedLast values end output) =
+      -- Without values, hdb was gone before the evaluation.
+      (if null values then [] else valueLines values) ++ newOutputSection output ++ overLines end
     answerLines (BreakpointsSet []) = ["Breakpoints: none"]
     answerLines (BreakpointsSet statuses) = "Breakpoints:" : map breakpointStatusLine statuses
     answerLines ProgramRuns =
@@ -85,10 +88,12 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
       newOutputSection output ++ ["End: mistnet ended the session. The program did not finish."]
 
     note (OutcomeStop _ stop) = unevaluatedNote [stop]
+    note (OutcomeLastStop _ stop _) = unevaluatedNote [stop]
     note _ = []
 
     outcomeLines (OutcomeStop n stop) output =
       renderStop n stop ++ output ++ ["The session is open, and the program is stopped."]
+    outcomeLines (OutcomeLastStop n stop end) output = renderStop n stop ++ output ++ overLines end
     outcomeLines (OutcomeRunning seconds) output =
       output
         ++ [ "The program did not stop or finish within "
@@ -96,7 +101,11 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
                <> " s. It still runs, and the session is open."
                <> " Step to wait for a stop, or end the session."
            ]
-    outcomeLines (OutcomeEnd end) output = output ++ renderEnd end ++ ["The session is over."]
+    outcomeLines (OutcomeEnd end) output = output ++ overLines end
+
+    valueLines values = "Expressions:" : concatMap (indentBlock "  " . valueText) values
+
+    overLines end = renderEnd end ++ ["The session is over."]
 
     -- The first answer shows the output as a snapshot does.
     startOutput (OutcomeEnd end) = programOutputSection (runFailed end)
@@ -206,10 +215,15 @@ snapshotEndLines stops = \case
 
 renderEnd :: End -> [Text]
 renderEnd = \case
-  EndFinished (Just code) -> ["End: the program finished with exit code " <> tshow code <> "."]
-  EndFinished Nothing -> ["End: the program finished."]
+  EndFinished -> ["End: the program finished."]
+  EndThrew -> ["End: the program ended with an uncaught exception. The program output shows it."]
   EndLoadFailed output -> "End: hdb could not load the project. Its output:" : map (indent "  ") (textLines output)
+  EndAborted message
+    | T.null message -> [aborted]
+    | otherwise -> (aborted <> " Its last message:") : map (indent "  ") (textLines message)
   EndFailed failure -> [failedLine (failureText failure)]
+  where
+    aborted = "End: hdb ended the debug session before the program finished."
 
 failedLine :: Text -> Text
 failedLine problem = "End: mistnet failed: " <> problem

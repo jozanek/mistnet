@@ -8,7 +8,10 @@
 --
 -- * Let the program go on, evaluate and change the breakpoints only at a
 --   stop.
--- * Keep the files where hdb has breakpoints, to remove them later.
+-- * A stop needs hdb: when the connection closes at a stop, or hdb ends the
+--   debug session there, the run is over. 'phaseOf' looks for this.
+-- * A run that started ends in one place, 'endRun', also when the program
+--   ended.
 -- * Send no @disconnect@ while the program runs, or when it did not start.
 --   'finishRun' says why.
 --
@@ -33,8 +36,8 @@ import Control.Exception (bracket, finally)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Mistnet.Breakpoints (BreakpointFiles, noBreakpointFiles, replaceBreakpoints)
-import Mistnet.Dap.Client (Client, closeClient, connectClient, disconnect)
+import Mistnet.Breakpoints (Breakpoints, replaceBreakpoints)
+import Mistnet.Dap.Client (Client, closeClient, connectClient, disconnect, sessionOver)
 import Mistnet.Hdb
 import Mistnet.Hdb.Dialect
 import Mistnet.Run.Types
@@ -58,8 +61,13 @@ data RunState = RunState
   -- ^ The number of stops so far.
   , stateShown :: Int
   -- ^ The length of the program output that 'newOutput' gave so far.
-  , stateFiles :: BreakpointFiles
-  -- ^ The files where hdb has breakpoints.
+  }
+
+-- | An hdb with a loaded project: the client, and the breakpoints that hdb
+-- has. They begin and end together.
+data Live = Live
+  { liveClient :: Client
+  , liveBreakpoints :: Breakpoints
   }
 
 -- | Where the program is. Each phase holds the client, when there is one.
@@ -68,10 +76,11 @@ data Phase
     -- to it ('Nothing'), or the set-up failed.
     NotStarted (Maybe Client) End
   | -- | The program stopped at this point.
-    AtStop Client StopPoint
+    AtStop Live StopPoint
   | -- | No stop and no end within the stop timeout: the program runs.
-    Running Client
-  | -- | The program finished, or the run failed after the start.
+    Running Live
+  | -- | The program ended, or the run failed after the start. mistnet has
+    -- sent @disconnect@ ('endRun').
     Over Client End
 
 -- | The real path of the project folder.
@@ -110,7 +119,7 @@ withRun connect given action = do
   root <- canonicalizePath (requestProjectRoot given)
   let req = given {requestProjectRoot = root}
       notStarted client end = do
-        run <- newRun req (NotStarted client end) noBreakpointFiles
+        run <- newRun req (NotStarted client end)
         action run [] (OutcomeEnd end)
   connect req $ \case
     Left failure -> notStarted Nothing (EndFailed failure)
@@ -122,13 +131,14 @@ withRun connect given action = do
           configured <- setUp client req
           case configured of
             Left end -> notStarted (Just client) end
-            Right (statuses, files) -> do
-              run <- newRun req (Running client) files
-              outcome <- waitForStop client (requestStopTimeout req) >>= settle run client
+            Right (breakpoints, statuses) -> do
+              let live = Live client breakpoints
+              run <- newRun req (Running live)
+              outcome <- waitForStop client (requestStopTimeout req) >>= settle run live
               action run statuses outcome
 
-newRun :: RunRequest -> Phase -> BreakpointFiles -> IO Run
-newRun req phase files = Run req <$> newIORef (RunState phase 0 0 files)
+newRun :: RunRequest -> Phase -> IO Run
+newRun req phase = Run req <$> newIORef (RunState phase 0 0)
 
 -- | Let the program go on from the stop, and wait for the next stop or the
 -- end. While the program runs (after a stop timeout), only wait again: hdb
@@ -136,19 +146,23 @@ newRun req phase files = Run req <$> newIORef (RunState phase 0 0 files)
 stepRun :: Run -> Resume -> IO Outcome
 stepRun run how =
   phaseOf run >>= \case
-    AtStop client point -> goOn client point seconds how >>= settle run client
-    Running client -> waitForStop client seconds >>= settle run client
+    AtStop live point -> goOn (liveClient live) point seconds how >>= settle run live
+    Running live -> waitForStop (liveClient live) seconds >>= settle run live
     NotStarted _ end -> pure (OutcomeEnd end)
     Over _ end -> pure (OutcomeEnd end)
   where
     seconds = requestStopTimeout (runRequest run)
 
 -- | Evaluate the expressions in the top frame of the stop. 'Nothing' when
--- the program has no stop.
-evaluateInRun :: Run -> [Text] -> IO (Maybe [(Text, Evaluation)])
+-- the program has no stop. With an 'End', the run is over: the values are
+-- what mistnet got before.
+evaluateInRun :: Run -> [Text] -> IO (Maybe ([(Text, Evaluation)], Maybe End))
 evaluateInRun run expressions =
   phaseOf run >>= \case
-    AtStop client point -> Just <$> evaluateAt client point expressions
+    AtStop live point -> do
+      values <- evaluateAt (liveClient live) point expressions
+      Just . (values,) <$> endOf run
+    Over _ end -> pure (Just ([], Just end))
     _ -> pure Nothing
 
 -- | Replace all breakpoints at the stop. 'Nothing' when the program has no
@@ -157,23 +171,17 @@ evaluateInRun run expressions =
 setRunBreakpoints :: Run -> [BreakpointSpec] -> IO (Maybe (Either End [BreakpointStatus]))
 setRunBreakpoints run specs =
   phaseOf run >>= \case
-    AtStop client _ -> do
-      old <- stateFiles <$> readIORef (runState run)
-      replaced <- replaceBreakpoints client (runRoot run) old specs
-      case replaced of
-        Right (statuses, files) -> do
-          modifyIORef' (runState run) (\s -> s {stateFiles = files})
-          pure (Just (Right statuses))
-        Left failure -> do
-          let end = EndFailed failure
-          setPhase run (Over client end)
-          pure (Just (Left end))
+    AtStop live _ ->
+      replaceBreakpoints (liveBreakpoints live) specs >>= \case
+        Right statuses -> pure (Just (Right statuses))
+        Left failure -> Just . Left <$> endRun run (liveClient live) failure
+    Over _ end -> pure (Just (Left end))
     _ -> pure Nothing
 
 -- | What the program wrote to stdout and stderr since the last call.
 newOutput :: Run -> IO Text
 newOutput run = do
-  phase <- phaseOf run
+  phase <- statePhase <$> readIORef (runState run)
   case clientOf phase of
     Nothing -> pure ""
     Just client -> do
@@ -188,38 +196,65 @@ newOutput run = do
 finishRun :: Run -> IO Text
 finishRun run = do
   phaseOf run >>= \case
-    AtStop client _ -> disconnect client
-    Over client _ -> disconnect client
+    AtStop live _ -> disconnect (liveClient live)
+    -- 'endRun' has sent it.
+    Over _ _ -> pure ()
     -- hdb does not answer while the program runs, while it loads the
     -- project, or after a compile error. Stopping hdb ends the run.
     Running _ -> pure ()
     NotStarted _ _ -> pure ()
   newOutput run
 
+-- | Where the program is now. A stop needs hdb: when the connection closed
+-- or the debug session ended since the program stopped, the run is over.
 phaseOf :: Run -> IO Phase
-phaseOf run = statePhase <$> readIORef (runState run)
+phaseOf run = do
+  phase <- statePhase <$> readIORef (runState run)
+  case phase of
+    AtStop (Live client _) _ ->
+      sessionOver client >>= \case
+        Nothing -> pure phase
+        Just err -> Over client <$> endRun run client (ClientFailure err)
+    _ -> pure phase
+
+-- | The run is over: end the debug session, and keep how the run ended. The
+-- failure is what mistnet saw. 'endDebugSession' decides what it means.
+endRun :: Run -> Client -> Failure -> IO End
+endRun run client failure = do
+  end <- endDebugSession client failure
+  setPhase run (Over client end)
+  pure end
+
+-- | The end of the run, if it is over.
+endOf :: Run -> IO (Maybe End)
+endOf run =
+  phaseOf run >>= \case
+    NotStarted _ end -> pure (Just end)
+    Over _ end -> pure (Just end)
+    AtStop _ _ -> pure Nothing
+    Running _ -> pure Nothing
 
 clientOf :: Phase -> Maybe Client
 clientOf = \case
   NotStarted client _ -> client
-  AtStop client _ -> Just client
-  Running client -> Just client
+  AtStop live _ -> Just (liveClient live)
+  Running live -> Just (liveClient live)
   Over client _ -> Just client
 
 setPhase :: Run -> Phase -> IO ()
 setPhase run phase = modifyIORef' (runState run) (\s -> s {statePhase = phase})
 
 -- | The outcome of a wait. It also keeps the new phase.
-settle :: Run -> Client -> Wait -> IO Outcome
-settle run client waited = case waited of
+settle :: Run -> Live -> Wait -> IO Outcome
+settle run live waited = case waited of
   Stopped point -> do
     stop <- lookAt client point (requestExpressions (runRequest run))
     stops <- (+ 1) . stateStops <$> readIORef (runState run)
-    modifyIORef' (runState run) (\s -> s {statePhase = AtStop client point, stateStops = stops})
-    pure (OutcomeStop stops stop)
+    modifyIORef' (runState run) (\s -> s {statePhase = AtStop live point, stateStops = stops})
+    maybe (OutcomeStop stops stop) (OutcomeLastStop stops stop) <$> endOf run
   StillRunning seconds -> do
-    setPhase run (Running client)
+    setPhase run (Running live)
     pure (OutcomeRunning seconds)
-  WaitEnded end -> do
-    setPhase run (Over client end)
-    pure (OutcomeEnd end)
+  NoStop failure -> OutcomeEnd <$> endRun run client failure
+  where
+    client = liveClient live
