@@ -36,7 +36,13 @@
   `Mistnet.Dap.Client` exports `sessionOver` and `exitCode`.
 - For code that imports the library: `SessionStart` in `Mistnet.Mcp.Tool`
   now holds a `RunInput`, a new record with the same seven fields. Before,
-  it had the fields itself. `Mistnet.Mcp` now exports `toolOptions`.
+  it had the fields itself.
+- For code that imports the library: `Options` in `Mistnet.Options` is now
+  `RunOptions`, without the stop limit, and `defaultOptions` is
+  `defaultRunOptions`. The new `SnapshotOptions` holds a `RunOptions` and
+  the stop limit: the field `optionsStops` is now `snapshotStops`.
+  `buildSnapshotRequest` and `SnapshotCommand` take a `SnapshotOptions`, and
+  `buildRunRequest` takes a `RunOptions`.
 
 ## 0.3.0.0 (2026-12-20)
 

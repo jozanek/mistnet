@@ -1,3 +1,4 @@
+{-# LANGUAGE ApplicativeDo #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The command line of mistnet.
@@ -20,7 +21,7 @@ import System.Exit (ExitCode (..), exitWith)
 import System.IO (hSetEncoding, stderr, stdout, utf8)
 
 data Command
-  = SnapshotCommand Options
+  = SnapshotCommand SnapshotOptions
   | McpCommand
   deriving (Eq, Show)
 
@@ -43,7 +44,7 @@ main = do
         SnapshotCommand options -> runSnapshotCommand options
         McpCommand -> runMcpServer
 
-runSnapshotCommand :: Options -> IO ()
+runSnapshotCommand :: SnapshotOptions -> IO ()
 runSnapshotCommand options = do
   built <- buildSnapshotRequest options
   case built of
@@ -85,14 +86,18 @@ commandInfo =
                 )
             )
 
-snapshotOptions :: Parser Options
-snapshotOptions =
-  Options
-    <$> optional (strOption (long "project" <> metavar "DIR" <> help "The project folder (default: the current folder)"))
-    <*> optional
+-- | The flags of @mistnet snapshot@. Their order here is their order in the
+-- help. Each value goes to its option by name.
+snapshotOptions :: Parser SnapshotOptions
+snapshotOptions = do
+  project <-
+    optional (strOption (long "project" <> metavar "DIR" <> help "The project folder (default: the current folder)"))
+  entry <-
+    optional
       (strOption (long "entry" <> metavar "FILE" <> help "The file with main (default: app/Main.hs, else Main.hs)"))
-    <*> many (strOption (long "arg" <> metavar "ARG" <> help "An argument for the program. Repeat it for more."))
-    <*> many
+  args <- many (strOption (long "arg" <> metavar "ARG" <> help "An argument for the program. Repeat it for more."))
+  breakpoints <-
+    many
       ( strOption
           ( long "break"
               <> metavar "SPEC"
@@ -101,21 +106,41 @@ snapshotOptions =
                 \Repeat it for more."
           )
       )
-    <*> exceptionStops
-    <*> many
+  exceptions <- exceptionStops
+  expressions <-
+    many
       ( strOption
           (long "eval" <> metavar "EXPR" <> help "A Haskell expression to evaluate at each stop. Repeat it for more.")
       )
-    <*> optional (option auto (long "stops" <> metavar "N" <> help "Stop at most N times (default: 1)"))
-    <*> optional
+  stops <- optional (option auto (long "stops" <> metavar "N" <> help "Stop at most N times (default: 1)"))
+  timeout <-
+    optional
       (option auto (long "timeout" <> metavar "SECONDS" <> help "Wait at most this long for each stop (default: 60)"))
-    <*> optional
+  loadTimeout <-
+    optional
       ( option
           auto
           (long "load-timeout" <> metavar "SECONDS" <> help "Wait at most this long for hdb to load the project (default: 300)")
       )
-    <*> optional (strOption (long "hdb" <> metavar "PATH" <> help "The hdb executable (default: hdb on PATH)"))
-    <*> optional (strOption (long "trace" <> metavar "FILE" <> help "Write every DAP message to FILE"))
+  hdb <- optional (strOption (long "hdb" <> metavar "PATH" <> help "The hdb executable (default: hdb on PATH)"))
+  trace <- optional (strOption (long "trace" <> metavar "FILE" <> help "Write every DAP message to FILE"))
+  pure
+    SnapshotOptions
+      { snapshotRunOptions =
+          RunOptions
+            { optionsProject = project
+            , optionsEntry = entry
+            , optionsArgs = args
+            , optionsBreakpoints = breakpoints
+            , optionsExceptions = exceptions
+            , optionsExpressions = expressions
+            , optionsTimeout = timeout
+            , optionsLoadTimeout = loadTimeout
+            , optionsHdb = hdb
+            , optionsTrace = trace
+            }
+      , snapshotStops = stops
+      }
 
 exceptionStops :: Parser ExceptionStops
 exceptionStops =

@@ -4,8 +4,9 @@
 -- The CLI and the MCP server both use this module, so they accept the
 -- same input and give the same error messages.
 module Mistnet.Options
-  ( Options (..)
-  , defaultOptions
+  ( RunOptions (..)
+  , defaultRunOptions
+  , SnapshotOptions (..)
   , buildRunRequest
   , buildSnapshotRequest
   ) where
@@ -20,34 +21,43 @@ import Mistnet.Snapshot (SnapshotRequest (..), defaultSnapshot)
 import System.Directory (doesDirectoryExist, doesFileExist, makeAbsolute)
 import System.FilePath ((</>))
 
-data Options = Options
-  { optionsProject :: Maybe FilePath
+-- | The options that start a run. A session start has only these. The fields
+-- are strict, so that a 'RunOptions' without one of them does not compile.
+data RunOptions = RunOptions
+  { optionsProject :: !(Maybe FilePath)
   -- ^ The project folder. The default is the current folder.
-  , optionsEntry :: Maybe FilePath
+  , optionsEntry :: !(Maybe FilePath)
   -- ^ The file with @main@. The default is @app/Main.hs@, else @Main.hs@.
-  , optionsArgs :: [Text]
-  , optionsBreakpoints :: [Text]
+  , optionsArgs :: ![Text]
+  , optionsBreakpoints :: ![Text]
   -- ^ In the form @FILE:LINE [skip N] [if CONDITION]@.
-  , optionsExceptions :: ExceptionStops
-  , optionsExpressions :: [Text]
-  , optionsStops :: Maybe Int
-  , optionsTimeout :: Maybe Int
-  , optionsLoadTimeout :: Maybe Int
-  , optionsHdb :: Maybe FilePath
-  , optionsTrace :: Maybe FilePath
+  , optionsExceptions :: !ExceptionStops
+  , optionsExpressions :: ![Text]
+  , optionsTimeout :: !(Maybe Int)
+  , optionsLoadTimeout :: !(Maybe Int)
+  , optionsHdb :: !(Maybe FilePath)
+  , optionsTrace :: !(Maybe FilePath)
   }
   deriving (Eq, Show)
 
-defaultOptions :: Options
-defaultOptions =
-  Options
+-- | The options of a snapshot: the options that start its run, and the stop
+-- limit.
+data SnapshotOptions = SnapshotOptions
+  { snapshotRunOptions :: !RunOptions
+  , snapshotStops :: !(Maybe Int)
+  -- ^ The default is 1.
+  }
+  deriving (Eq, Show)
+
+defaultRunOptions :: RunOptions
+defaultRunOptions =
+  RunOptions
     { optionsProject = Nothing
     , optionsEntry = Nothing
     , optionsArgs = []
     , optionsBreakpoints = []
     , optionsExceptions = NoExceptionStops
     , optionsExpressions = []
-    , optionsStops = Nothing
     , optionsTimeout = Nothing
     , optionsLoadTimeout = Nothing
     , optionsHdb = Nothing
@@ -55,9 +65,8 @@ defaultOptions =
     }
 
 -- | Check the options, and build the request that starts a run. 'Left' is
--- a message about wrong input. It ignores 'optionsStops': a session start
--- has no stop limit.
-buildRunRequest :: Options -> IO (Either Text RunRequest)
+-- a message about wrong input.
+buildRunRequest :: RunOptions -> IO (Either Text RunRequest)
 buildRunRequest options = do
   root <- makeAbsolute (fromMaybe "." (optionsProject options))
   rootExists <- doesDirectoryExist root
@@ -85,12 +94,12 @@ buildRunRequest options = do
 
 -- | Check the options, and build the request of a snapshot: the request
 -- that starts the run, and the stop limit.
-buildSnapshotRequest :: Options -> IO (Either Text SnapshotRequest)
+buildSnapshotRequest :: SnapshotOptions -> IO (Either Text SnapshotRequest)
 buildSnapshotRequest options = do
-  built <- buildRunRequest options
+  built <- buildRunRequest (snapshotRunOptions options)
   pure $ do
     defaults <- defaultSnapshot <$> built
-    stops <- atLeastOne "the number of stops" (snapshotStopLimit defaults) (optionsStops options)
+    stops <- atLeastOne "the number of stops" (snapshotStopLimit defaults) (snapshotStops options)
     pure defaults {snapshotStopLimit = stops}
 
 findEntry :: FilePath -> Maybe FilePath -> IO (Either Text FilePath)
