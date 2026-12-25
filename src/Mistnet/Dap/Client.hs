@@ -22,7 +22,6 @@ module Mistnet.Dap.Client
   , exitCode
   , nextEvent
   , outputSoFar
-  , cradleErrorOutput
   ) where
 
 import Control.Applicative ((<|>))
@@ -47,7 +46,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
@@ -126,28 +125,6 @@ data ConnectError
   | -- | hdb did not accept a connection within the time.
     NotAccepted Seconds
   deriving (Eq, Show)
-
--- | hdb reports a failed load of the project (for example a @cabal@ error)
--- as the text of a Haskell record:
--- @CradleError {..., cradleErrorStderr = [...], ...}@. Return the output of
--- the failed command as lines of text. Leave out the entries that only
--- repeat the command and its environment. The result is 'Nothing' when the
--- message is not such a record, or when it has no other output.
-cradleErrorOutput :: Text -> Maybe Text
-cradleErrorOutput message = do
-  guard ("CradleError" `T.isPrefixOf` message)
-  -- Without the marker, the text after it is empty, and 'reads' finds no list.
-  let (_, afterMarker) = T.breakOn marker message
-  (entries, _) <- listToMaybe (reads (T.unpack (T.drop (T.length marker) afterMarker)) :: [([String], String)])
-  let commandOutput = takeWhile (/= environmentHeader) (map T.pack entries)
-      output = T.strip (T.unlines (concatMap T.lines (filter keep commandOutput)))
-  guard (not (T.null output))
-  Just output
-  where
-    marker = "cradleErrorStderr = "
-    -- The variables that hie-bios set for the command come after this entry.
-    environmentHeader = "Process Environment:"
-    keep entry = not (any (`T.isPrefixOf` entry) ["Failed to run ", "Failed command: "])
 
 -- | Connect to hdb on 127.0.0.1, and write every DAP message to the trace
 -- file, if one is given.

@@ -10,13 +10,14 @@
 --   stop.
 -- * A stop needs hdb: when the connection closes at a stop, or hdb ends the
 --   debug session there, the run is over. 'phaseOf' looks for this.
--- * A run that started ends in one place, 'endRun'. It decides how the run
---   ended, also when the program ended.
+-- * A run that started ends in one place, 'endRun', also when the program
+--   ended.
 -- * Send no @disconnect@ while the program runs, or when it did not start.
 --   'finishRun' says why.
 --
--- The types of a run are in "Mistnet.Run.Types". The breakpoints are in
--- "Mistnet.Breakpoints".
+-- The types of a run are in "Mistnet.Run.Types". The requests to hdb, and
+-- what its answers mean, are in "Mistnet.Hdb.Dialect". The breakpoints are
+-- in "Mistnet.Breakpoints".
 module Mistnet.Run
   ( -- * A run
     Run
@@ -32,20 +33,13 @@ module Mistnet.Run
   ) where
 
 import Control.Exception (bracket, finally)
-import Control.Monad (forM, void)
-import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
-import Data.Aeson (Value (Null), object, (.=))
-import Data.Either (fromRight, lefts)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
-import Data.Maybe (listToMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
-import GHC.Clock (getMonotonicTime)
-import Mistnet.Breakpoints (Breakpoints, newBreakpoints, replaceBreakpoints)
-import Mistnet.Dap.Client
-import Mistnet.Dap.Message hiding (EvaluateResult (..), StackFrame (..), Variable (..))
-import Mistnet.Dap.Message qualified as Dap
+import Mistnet.Breakpoints (Breakpoints, replaceBreakpoints)
+import Mistnet.Dap.Client (Client, closeClient, connectClient, disconnect, sessionOver)
 import Mistnet.Hdb
+import Mistnet.Hdb.Dialect
 import Mistnet.Run.Types
 import Mistnet.Signals (stopOnSignal)
 import Network.Socket (PortNumber)
@@ -81,8 +75,8 @@ data Phase
   = -- | The program did not start: mistnet found no hdb, could not connect
     -- to it ('Nothing'), or the set-up failed.
     NotStarted (Maybe Client) End
-  | -- | The program stopped. The thread of the stop.
-    AtStop Live Int
+  | -- | The program stopped at this point.
+    AtStop Live StopPoint
   | -- | No stop and no end within the stop timeout: the program runs.
     Running Live
   | -- | The program ended, or the run failed after the start. mistnet has
@@ -134,11 +128,11 @@ withRun connect given action = do
       case connected of
         Left problem -> notStarted Nothing (EndFailed (NoConnection problem))
         Right client -> flip finally (closeClient client) $ do
-          live <- Live client <$> newBreakpoints client root
-          configured <- setUp live req
+          configured <- setUp client req
           case configured of
-            Left end -> withHdbOutput client end >>= notStarted (Just client)
-            Right statuses -> do
+            Left end -> notStarted (Just client) end
+            Right (breakpoints, statuses) -> do
+              let live = Live client breakpoints
               run <- newRun req (Running live)
               outcome <- waitForStop client (requestStopTimeout req) >>= settle run live
               action run statuses outcome
@@ -152,7 +146,7 @@ newRun req phase = Run req <$> newIORef (RunState phase 0 0)
 stepRun :: Run -> Resume -> IO Outcome
 stepRun run how =
   phaseOf run >>= \case
-    AtStop live thread -> resume (liveClient live) seconds how thread >>= settle run live
+    AtStop live point -> goOn (liveClient live) point seconds how >>= settle run live
     Running live -> waitForStop (liveClient live) seconds >>= settle run live
     NotStarted _ end -> pure (OutcomeEnd end)
     Over _ end -> pure (OutcomeEnd end)
@@ -165,8 +159,8 @@ stepRun run how =
 evaluateInRun :: Run -> [Text] -> IO (Maybe ([(Text, Evaluation)], Maybe End))
 evaluateInRun run expressions =
   phaseOf run >>= \case
-    AtStop live thread -> do
-      values <- evaluateAtStop (liveClient live) thread expressions
+    AtStop live point -> do
+      values <- evaluateAt (liveClient live) point expressions
       Just . (values,) <$> endOf run
     Over _ end -> pure (Just ([], Just end))
     _ -> pure Nothing
@@ -223,35 +217,13 @@ phaseOf run = do
         Just err -> Over client <$> endRun run client (ClientFailure err)
     _ -> pure phase
 
--- | The run is over: decide how it ended, and keep it. The failure is what
--- mistnet saw. When hdb ended the debug session, hdb knows more, so its
--- word counts. hdb 0.15.0.0 sends @terminated@ in two cases:
---
--- * The program ended. Then hdb sends an @exited@ event just after it.
--- * hdb's own debugger thread died, for example when a value threw while hdb
---   read it. Then hdb sends no @exited@ event.
---
--- hdb sends both events before it reads the next request. So the reply to
--- @disconnect@ shows that no @exited@ event will come.
+-- | The run is over: end the debug session, and keep how the run ended. The
+-- failure is what mistnet saw. 'endDebugSession' decides what it means.
 endRun :: Run -> Client -> Failure -> IO End
 endRun run client failure = do
-  -- Ask before the disconnect: that also ends the debug session.
-  over <- sessionOver client
-  disconnect client
-  end <- if over == Just Ended then endByHdb client else pure (EndFailed failure)
+  end <- endDebugSession client failure
   setPhase run (Over client end)
   pure end
-
--- | How the run ended, when hdb ended the debug session. The codes are
--- hdb's own, not the exit codes of the program: 0 when @main@ returned, 42
--- when the program threw an exception, also for @exitWith@, and 43 when hdb
--- could not run the program.
-endByHdb :: Client -> IO End
-endByHdb client =
-  exitCode client >>= \case
-    Just 0 -> pure EndFinished
-    Just 42 -> pure EndThrew
-    _ -> EndAborted . last . ("" :) <$> hdbMessages client
 
 -- | The end of the run, if it is over.
 endOf :: Run -> IO (Maybe End)
@@ -275,230 +247,14 @@ setPhase run phase = modifyIORef' (runState run) (\s -> s {statePhase = phase})
 -- | The outcome of a wait. It also keeps the new phase.
 settle :: Run -> Live -> Wait -> IO Outcome
 settle run live waited = case waited of
-  Stopped body -> case stoppedThreadId body of
-    Nothing -> OutcomeEnd <$> endRun run client NoThread
-    Just thread -> do
-      stop <- inspectStop client (runRequest run) thread body
-      stops <- (+ 1) . stateStops <$> readIORef (runState run)
-      modifyIORef' (runState run) (\s -> s {statePhase = AtStop live thread, stateStops = stops})
-      maybe (OutcomeStop stops stop) (OutcomeLastStop stops stop) <$> endOf run
+  Stopped point -> do
+    stop <- lookAt client point (requestExpressions (runRequest run))
+    stops <- (+ 1) . stateStops <$> readIORef (runState run)
+    modifyIORef' (runState run) (\s -> s {statePhase = AtStop live point, stateStops = stops})
+    maybe (OutcomeStop stops stop) (OutcomeLastStop stops stop) <$> endOf run
   StillRunning seconds -> do
     setPhase run (Running live)
     pure (OutcomeRunning seconds)
   NoStop failure -> OutcomeEnd <$> endRun run client failure
   where
     client = liveClient live
-
--- | What the program wrote to stdout and stderr so far.
-programOutput :: Client -> IO Text
-programOutput client = do
-  output <- outputSoFar client
-  pure (T.concat [outputLineText line | line <- output, isProgramOutput line])
-
--- | A failed load without its own text gets hdb's output. A cabal error
--- comes with its own text.
-withHdbOutput :: Client -> End -> IO End
-withHdbOutput client (EndLoadFailed given)
-  | T.null given = EndLoadFailed . T.concat <$> hdbMessages client
-withHdbOutput _ end = pure end
-
--- | hdb's own messages so far, oldest first, without the long list of GHC
--- flags that hdb prints first.
-hdbMessages :: Client -> IO [Text]
-hdbMessages client = do
-  output <- outputSoFar client
-  pure
-    [ outputLineText line
-    | line <- output
-    , not (isProgramOutput line)
-    , not ("libdir:" `T.isPrefixOf` outputLineText line)
-    ]
-
-isProgramOutput :: OutputLine -> Bool
-isProgramOutput line = outputLineCategory line `elem` [Just "stdout", Just "stderr"]
-
--- | Start the debug session, and set the breakpoints. The first request
--- after @launch@ waits until hdb has loaded the project. The result has the
--- state of each breakpoint.
-setUp :: Live -> RunRequest -> IO (Either End [BreakpointStatus])
-setUp (Live client breakpoints) req = runExceptT $ do
-  _ <- dap setUpEnd (request client replyTimeout "initialize" initializeArguments)
-  _ <- dap setUpEnd (request client loadTime "launch" (launchArguments req))
-  waitForInitialized
-  _ <-
-    dap loadEnd
-      $ request client loadTime "setExceptionBreakpoints"
-      $ object ["filters" .= exceptionFilters (requestExceptionStops req)]
-  statuses <- withExceptT breakpointsEnd (ExceptT (replaceBreakpoints breakpoints (requestBreakpoints req)))
-  _ <- dap setUpEnd (request client replyTimeout "configurationDone" Null)
-  pure statuses
-  where
-    loadTime = requestLoadTimeout req
-    loadEnd (NoReply _ _) = EndFailed (LoadTimeout loadTime)
-    loadEnd err = setUpEnd err
-    breakpointsEnd (ClientFailure err) = setUpEnd err
-    breakpointsEnd failure = EndFailed failure
-    waitForInitialized = do
-      event <- dap setUpEnd (nextEvent client loadTime)
-      case eventName event of
-        "initialized" -> pure ()
-        "terminated" -> throwE (EndLoadFailed "")
-        _ -> waitForInitialized
-
--- | An error during the set-up. If the session ended, hdb could not load
--- the project.
-setUpEnd :: ClientError -> End
-setUpEnd Ended = EndLoadFailed ""
-setUpEnd (Failed _ (Just message))
-  | Just output <- cradleErrorOutput message = EndLoadFailed output
-setUpEnd err = EndFailed (ClientFailure err)
-
-dap :: (ClientError -> End) -> IO (Either ClientError a) -> ExceptT End IO a
-dap toEnd action = ExceptT (either (Left . toEnd) Right <$> action)
-
--- | What happened while mistnet waited for a stop.
-data Wait
-  = Stopped StoppedBody
-  | -- | No stop and no end within the timeout.
-    StillRunning Seconds
-  | -- | No stop will come: the debug session ended, or the wait failed.
-    -- 'endRun' decides how the run ended.
-    NoStop Failure
-
--- | Let the program go on from a stop of the thread, and wait for the next
--- stop or the end within the timeout.
-resume :: Client -> Seconds -> Resume -> Int -> IO Wait
-resume client seconds how thread = do
-  sent <- request client replyTimeout command (object ["threadId" .= thread])
-  case sent of
-    Left err -> pure (NoStop (ClientFailure err))
-    Right _ -> waitForStop client seconds
-  where
-    command = case how of
-      ResumeContinue -> "continue"
-      ResumeNext -> "next"
-      ResumeStepIn -> "stepIn"
-
--- | Evaluate the expressions in the top frame of the stop of the thread.
--- hdb gives the frames new IDs at each stop, and an old ID gives no error,
--- only "not in scope". So ask for the stack first.
-evaluateAtStop :: Client -> Int -> [Text] -> IO [(Text, Evaluation)]
-evaluateAtStop client thread expressions = do
-  frames <- stackOf client thread
-  case frames of
-    Left problem -> pure [(expression, CouldNotEvaluate problem) | expression <- expressions]
-    Right list -> evaluateAll client (Dap.frameId <$> listToMaybe list) expressions
-
--- | Wait for a stop or for the end of the debug session: a @terminated@ or
--- an @exited@ event, in any order. Other events do not count, and they do
--- not extend the timeout.
-waitForStop :: Client -> Seconds -> IO Wait
-waitForStop client seconds = do
-  deadline <- (+ fromIntegral seconds) <$> getMonotonicTime
-  let loop = do
-        now <- getMonotonicTime
-        if now >= deadline
-          then pure (StillRunning seconds)
-          else do
-            event <- nextEvent client (max 1 (ceiling (deadline - now)))
-            case event of
-              Left (NoEvent _) -> pure (StillRunning seconds)
-              Left err -> pure (NoStop (ClientFailure err))
-              Right e -> case eventName e of
-                "stopped" -> pure $ case fromBody (eventBody e) of
-                  Right body -> Stopped body
-                  Left problem -> NoStop (UnreadableStoppedEvent (T.pack problem))
-                "exited" -> pure (NoStop (ClientFailure Ended))
-                "terminated" -> pure (NoStop (ClientFailure Ended))
-                _ -> loop
-  loop
-
--- | Collect the exception, the stack, the local variables and the values of
--- the expressions. Lazy variables stay unevaluated: mistnet never expands
--- them, because an expansion that throws ends the hdb session (hdb issue
--- #405). Values come from @evaluate@ only.
-inspectStop :: Client -> RunRequest -> Int -> StoppedBody -> IO Stop
-inspectStop client req thread body = do
-  exception <-
-    if stoppedReason body == "exception"
-      then Just <$> query client "exceptionInfo" (object ["threadId" .= thread]) fromBody
-      else pure Nothing
-  frames <- stackOf client thread
-  let top = either (const Nothing) (fmap Dap.frameId . listToMaybe) frames
-  locals <- maybe (pure (Right [])) (localsOf client) top
-  values <- evaluateAll client top (requestExpressions req)
-  pure
-    Stop
-      { stopReason = stoppedReason body
-      , stopException = exception >>= either (const Nothing) Just
-      , stopFrames = map fromStackFrame (fromRight [] frames)
-      , stopLocals = map fromVariable (fromRight [] locals)
-      , stopValues = values
-      , stopProblems = lefts ([void frames, void locals] ++ maybeToList (void <$> exception))
-      }
-
--- | The stack of the thread, top frame first.
-stackOf :: Client -> Int -> IO (Either Failure [Dap.StackFrame])
-stackOf client thread = query client "stackTrace" (object ["threadId" .= thread]) (fieldOf "stackFrames")
-
--- | The variables of the scopes that hdb marks as cheap, one level deep.
-localsOf :: Client -> Int -> IO (Either Failure [Dap.Variable])
-localsOf client frame = do
-  scopes <- query client "scopes" (object ["frameId" .= frame]) (fieldOf "scopes")
-  case scopes of
-    Left problem -> pure (Left problem)
-    Right list -> do
-      variables <- forM [s | s <- list, not (scopeExpensive s)] $ \s ->
-        query client "variables" (object ["variablesReference" .= scopeReference s]) (fieldOf "variables")
-      pure (concat <$> sequence variables)
-
--- | Evaluate each expression in the frame, one after the other.
-evaluateAll :: Client -> Maybe Int -> [Text] -> IO [(Text, Evaluation)]
-evaluateAll client frame expressions =
-  forM expressions $ \expression -> (,) expression <$> evaluateIn client frame expression
-
-evaluateIn :: Client -> Maybe Int -> Text -> IO Evaluation
-evaluateIn client frame expression =
-  either CouldNotEvaluate fromEvaluateResult <$> query client "evaluate" arguments fromBody
-  where
-    arguments =
-      object $
-        ["expression" .= expression, "context" .= ("repl" :: Text)]
-          ++ ["frameId" .= f | Just f <- [frame]]
-
--- | Send a request, and decode its reply.
-query :: Client -> Text -> Value -> (Value -> Either String a) -> IO (Either Failure a)
-query client command arguments decode = do
-  reply <- request client replyTimeout command arguments
-  pure $ case reply of
-    Left err -> Left (ClientFailure err)
-    Right body -> either (Left . UnreadableReply command . T.pack) Right (decode body)
-
-initializeArguments :: Value
-initializeArguments =
-  object
-    [ "adapterID" .= ("haskell-debugger" :: Text)
-    , "clientID" .= ("mistnet" :: Text)
-    , "clientName" .= ("mistnet" :: Text)
-    , "linesStartAt1" .= True
-    , "columnsStartAt1" .= True
-    , "pathFormat" .= ("path" :: Text)
-    , "supportsRunInTerminalRequest" .= False
-    ]
-
-launchArguments :: RunRequest -> Value
-launchArguments req =
-  object
-    [ "request" .= ("launch" :: Text)
-    , "projectRoot" .= requestProjectRoot req
-    , "entryFile" .= (requestProjectRoot req </> requestEntryFile req)
-    , "entryPoint" .= ("main" :: Text)
-    , "entryArgs" .= requestArgs req
-    , -- Compiler errors without color codes.
-      "extraGhcArgs" .= (["-fdiagnostics-color=never"] :: [Text])
-    ]
-
-exceptionFilters :: ExceptionStops -> [Text]
-exceptionFilters NoExceptionStops = []
-exceptionFilters UncaughtExceptions = ["break-on-error"]
-exceptionFilters AllExceptions = ["break-on-exception"]

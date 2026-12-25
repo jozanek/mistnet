@@ -18,6 +18,10 @@
   ended with an uncaught exception`. Before, it said that the program
   finished. `exitWith` also throws an exception, so a program that calls it
   gets this text too. The exit code of `mistnet snapshot` stays 0.
+- For code that imports the library: `Mistnet.Run.Types` no longer exports
+  `fromStackFrame`, `fromVariable` and `fromEvaluateResult`, and
+  `Mistnet.Dap.Client` no longer exports `cradleErrorOutput`. They are inner
+  steps of a run, and no exported name replaces them.
 - For code that imports the library: `newBreakpoints` in
   `Mistnet.Breakpoints` makes a `Breakpoints` value for one client and one
   project folder. `replaceBreakpoints` takes this value and the breakpoints,

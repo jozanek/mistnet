@@ -199,7 +199,7 @@ data EvaluateResult = EvaluateResult
   , evaluateType :: Maybe Text
   , evaluateReference :: Int
   -- ^ The reference that expands the value, or 0. See @fromEvaluateResult@
-  -- in "Mistnet.Run.Types" for what 0 means.
+  -- in "Mistnet.Hdb.Dialect" for what 0 means.
   }
   deriving (Eq, Show)
 
