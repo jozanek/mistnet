@@ -18,6 +18,13 @@
   ended with an uncaught exception`. Before, it said that the program
   finished. `exitWith` also throws an exception, so a program that calls it
   gets this text too. The exit code of `mistnet snapshot` stays 0.
+- For code that imports the library: `newBreakpoints` in
+  `Mistnet.Breakpoints` makes a `Breakpoints` value for one client and one
+  project folder. `replaceBreakpoints` takes this value and the breakpoints,
+  and gives only their states. The value keeps the files where hdb has
+  breakpoints. The module no longer exports `BreakpointFiles`,
+  `noBreakpointFiles`, `outsideProject`, `breakpointPaths`,
+  `pathThroughProject` and `pathHint`.
 - For code that imports the library: `Outcome` has the new constructor
   `OutcomeLastStop`, `Answer` has `EvaluatedLast`, and `evaluateInRun` also
   gives the end of the run. `End` has `EndThrew` and `EndAborted`, and
