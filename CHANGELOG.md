@@ -20,6 +20,11 @@
   ended with an uncaught exception`. Before, it said that the program
   finished. `exitWith` also throws an exception, so a program that calls it
   gets this text too. The exit code of `mistnet snapshot` stays 0.
+- After an `evaluate` timeout, the text now says that hdb may still evaluate
+  this expression, or one before it. Later requests wait for it. If it does
+  not finish, the text says to start again without it. For a session, it says
+  to evaluate again to wait. A step or breakpoint change without an answer
+  ends the session. This holds for `snapshot` and for a session.
 - For code that imports the library: `Mistnet.Run.Types` no longer exports
   `fromStackFrame`, `fromVariable` and `fromEvaluateResult`, and
   `Mistnet.Dap.Client` no longer exports `cradleErrorOutput`. They are inner

@@ -117,6 +117,9 @@ renderTests =
               \The session is over.\n"
         session (StartFailed ExitEnded)
           @?= "End: mistnet failed: the session stopped before its first stop\nThe session is over.\n"
+    , testCase "a timeout of stackTrace during an evaluation gets no evaluate hint" $
+        session (Evaluated [("x", CouldNotEvaluate (ClientFailure (NoReply "stackTrace" 30)))])
+          @?= "Expressions:\n  x: mistnet could not evaluate it: hdb did not answer the stackTrace request within 30 s\n"
     , testCase "a session without breakpoints says so" $
         session (BreakpointsSet []) @?= "Breakpoints: none\n"
     , testCase "a call without an open session says how the last session ended" $ do
