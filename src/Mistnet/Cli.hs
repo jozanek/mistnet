@@ -10,6 +10,7 @@ module Mistnet.Cli
 
 import Control.Exception (catch)
 import Data.Text.IO qualified as TIO
+import Data.Version (showVersion)
 import Mistnet.Mcp (runMcpServer)
 import Mistnet.Options
 import Mistnet.Render (renderSnapshot)
@@ -17,6 +18,7 @@ import Mistnet.Run.Types
 import Mistnet.Signals (Terminated (..), installSignalHandlers)
 import Mistnet.Snapshot
 import Options.Applicative
+import Paths_mistnet qualified
 import System.Exit (ExitCode (..), exitWith)
 import System.IO (hSetEncoding, stderr, stdout, utf8)
 
@@ -59,7 +61,7 @@ runSnapshotCommand options = do
 commandInfo :: ParserInfo Command
 commandInfo =
   info
-    (commands <**> helper)
+    (commands <**> simpleVersioner ("mistnet " <> showVersion Paths_mistnet.version) <**> helper)
     ( fullDesc
         <> progDesc "Debug a Haskell program through hdb, the debugger for GHC."
         <> failureCode 2

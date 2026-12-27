@@ -22,7 +22,7 @@ text output is in `Mistnet.Render`.
 | `Mistnet.Session` | The debug session with state: one thread per session, its mailbox, and the idle time. Its start takes a `RunRequest`: a session has no stop limit. |
 | `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. It writes the text of every failure. It imports no `Mistnet.Dap` module, but it sees the client's errors through `Mistnet.Run.Types`, so a new client error also needs a change here. |
 | `Mistnet.Options` | Check the input of both interfaces, and build the request: `buildRunRequest` for a session start, `buildSnapshotRequest` for a snapshot. It reads the breakpoints with `parseBreakpointSpec`. |
-| `Mistnet.Cli` | The command line: `mistnet snapshot` and `mistnet mcp`. |
+| `Mistnet.Cli` | The command line: `mistnet snapshot`, `mistnet mcp` and `mistnet --version`. |
 | `Mistnet.Mcp`, `Mistnet.Mcp.Tool` | The MCP server and its tools: `snapshot` and the five session tools. |
 
 ## A snapshot, step by step

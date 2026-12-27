@@ -51,6 +51,8 @@ library
                     Mistnet.Signals
                     Mistnet.Snapshot
   other-modules:    Mistnet.Hdb.Dialect
+                    Paths_mistnet
+  autogen-modules:  Paths_mistnet
   build-depends:    base ^>=4.22,
                     aeson ^>=2.3,
                     bytestring ^>=0.12,

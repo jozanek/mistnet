@@ -3,13 +3,13 @@
 -- | Run the CLI of mistnet as a child process (see "MistnetProcess").
 module CliTests (cliTests) where
 
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, stripPrefix)
 import MistnetProcess (mistnetProcess)
 import System.Directory (makeAbsolute)
 import System.Exit (ExitCode (..))
 import System.Process (readCreateProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertEqual, testCase, (@?=))
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase, (@?=))
 
 cliTests :: TestTree
 cliTests =
@@ -37,9 +37,23 @@ cliTests =
         (code, out, _) <- mistnet ["snapshot", "--project", root]
         code @?= ExitFailure 1
         assertBool out ("End: hdb could not load the project." `isInfixOf` out)
+    , testCase "the flag --version prints the version and exits with 0" $ do
+        version <- cabalVersion
+        (code, out, err) <- mistnet ["--version"]
+        code @?= ExitSuccess
+        out @?= "mistnet " ++ version ++ "\n"
+        err @?= ""
     ]
 
 mistnet :: [String] -> IO (ExitCode, String, String)
 mistnet arguments = do
   process <- mistnetProcess arguments
   readCreateProcessWithExitCode process ""
+
+-- | The version in @mistnet.cabal@.
+cabalVersion :: IO String
+cabalVersion = do
+  cabalFile <- readFile "mistnet.cabal"
+  case [dropWhile (== ' ') rest | line <- lines cabalFile, Just rest <- [stripPrefix "version:" line]] of
+    [version] | not (null version) -> pure version
+    other -> assertFailure ("expected one version line in mistnet.cabal, got " ++ show other)

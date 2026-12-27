@@ -3,13 +3,15 @@
 module OptionsTests (optionsTests) where
 
 import Data.Either (isLeft)
+import Data.List (stripPrefix)
 import Data.Text qualified as T
 import Mistnet.Cli (Command (..), commandInfo)
 import Mistnet.Options
 import Mistnet.Run.Types
 import Mistnet.Snapshot (SnapshotRequest (..))
-import Options.Applicative (defaultPrefs, execParserPure, getParseResult)
+import Options.Applicative (ParserResult (..), defaultPrefs, execParserPure, getParseResult, renderFailure)
 import System.Directory (createDirectoryIfMissing)
+import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty (TestTree, testGroup)
@@ -54,6 +56,11 @@ optionsTests =
         fmap (optionsExceptions . snapshotRunOptions) (parsed ["--break-on-exception"]) @?= Just AllExceptions
     , testCase "without flags, the CLI gives the default options" $
         parsed [] @?= Just (SnapshotOptions defaultRunOptions Nothing)
+    , testCase "the flag --version prints the version from mistnet.cabal" $ do
+        version <- cabalVersion
+        case execParserPure defaultPrefs commandInfo ["--version"] of
+          Failure failure -> renderFailure failure "mistnet" @?= ("mistnet " ++ version, ExitSuccess)
+          other -> assertFailure ("expected version output, got " ++ show other)
     , testCase "the default entry file is app/Main.hs" $
         withProject ["app/Main.hs", "Main.hs"] $ \root -> do
           built <- buildRunRequest defaultRunOptions {optionsProject = Just root}
@@ -98,3 +105,11 @@ withProject files action =
   withSystemTempDirectory "mistnet-options" $ \root -> do
     mapM_ (\file -> createDirectoryIfMissing True (takeDirectory (root </> file)) >> writeFile (root </> file) "") files
     action root
+
+-- | The version in @mistnet.cabal@.
+cabalVersion :: IO String
+cabalVersion = do
+  cabalFile <- readFile "mistnet.cabal"
+  case [dropWhile (== ' ') rest | line <- lines cabalFile, Just rest <- [stripPrefix "version:" line]] of
+    [version] | not (null version) -> pure version
+    other -> assertFailure ("expected one version line in mistnet.cabal, got " ++ show other)
