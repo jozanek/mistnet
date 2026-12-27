@@ -4,6 +4,10 @@
 
 - `mistnet --version` prints the version of mistnet. The CLI and the MCP
   server now take the version from `mistnet.cabal`.
+- The skill file and the `snapshot` tool description now explain `Cannot
+  resolve unknown runtime type` for evaluated values. They also show how to
+  give the type with `Unsafe.Coerce.unsafeCoerce`. Before, they said that
+  `show` fails only when the program has not evaluated the value yet.
 - When the connection to hdb closes at a stop, a debug session now ends at
   once, and the text says `mistnet failed: hdb closed the connection`.
   Before, `session_start` and `session_step` said that the session is open,
