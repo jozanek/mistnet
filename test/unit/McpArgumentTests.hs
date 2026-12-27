@@ -5,7 +5,8 @@
 -- hdb, so these tests need no hdb.
 module McpArgumentTests (mcpArgumentTests) where
 
-import Data.Aeson (Value, object, toJSON, (.=))
+import Control.Exception (finally)
+import Data.Aeson (Value (Null, String), object, toJSON, (.=))
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -14,7 +15,9 @@ import MCP.Server
 import Mistnet.Mcp (mcpTools)
 import Mistnet.Run (Connector)
 import Mistnet.Run.Types (ExceptionStops (..), Failure (..), RunRequest (..), breakpointAt, defaultRequest)
-import Mistnet.Session (newSessions, newSessionsWith)
+import Mistnet.Session (closeSessions, newSessions, newSessionsWith)
+import ScriptedPeer (Action (..), on, peerConnector, peerReport, withPeer)
+import ScriptedTests (atFirstStop, disconnected, int, stopSteps, stopped, withProject)
 import System.Directory (canonicalizePath)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -54,6 +57,44 @@ mcpArgumentTests =
                 , requestExpressions = ["an expression"]
                 , requestStopTimeout = 7
                 }
+    , testCase "each argument of session_breakpoints goes to its own field" $
+        withProject $ \root -> do
+          let script =
+                atFirstStop root
+                  ++ [ on
+                         "setBreakpoints"
+                         [Respond (object ["breakpoints" .= [object ["verified" .= True, "line" .= int 9]]])]
+                     , on "continue" [Respond Null, stopped]
+                     ]
+                  ++ stopSteps root
+                  ++ [ on
+                         "evaluate"
+                         [Respond (object ["result" .= String "42", "type" .= String "Int", "variablesReference" .= int 0])]
+                     , disconnected
+                     ]
+          withPeer script $ \peer -> do
+            sessions <- newSessionsWith (peerConnector peer) 600
+            let runTool name arguments = snd (mcpTools sessions) anonymousContext name (Map.fromList arguments)
+            flip finally (closeSessions sessions) $ do
+              _ <- runTool "session_start" [("project", toJSON root)]
+              set <-
+                runTool
+                  "session_breakpoints"
+                  [ ("breakpoints", toJSON ["app/Main.hs:9" :: Text])
+                  , ("expressions", toJSON ["new expression" :: Text])
+                  ]
+              case set of
+                Right (Complete ToolResult {toolResultContent = [ContentText text]}) ->
+                  assertBool (T.unpack text) ("app/Main.hs:9  verified" `T.isInfixOf` text)
+                other -> assertFailure ("expected breakpoints text, got " ++ show other)
+              moved <- runTool "session_step" [("action", toJSON ("continue" :: Text))]
+              case moved of
+                Right (Complete ToolResult {toolResultContent = [ContentText text]}) ->
+                  assertBool (T.unpack text) ("new expression :: Int = 42" `T.isInfixOf` text)
+                other -> assertFailure ("expected stop text, got " ++ show other)
+              _ <- runTool "session_end" []
+              pure ()
+            peerReport peer >>= (@?= [])
     , testCase "the stop limit of a snapshot reaches its check" $
         withSystemTempDirectory "mistnet-arguments" $ \root -> do
           writeFile (root </> "Main.hs") ""

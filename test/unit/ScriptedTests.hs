@@ -14,6 +14,8 @@ module ScriptedTests
   , runScripted
   , withProject
   , atFirstStop
+  , stopSteps
+  , stopped
   , disconnected
   , int
   ) where
@@ -340,7 +342,7 @@ scriptedTests =
               started <- startSession sessions ((scriptedRequest root) {requestBreakpoints = [breakpointAt "app/Main.hs" 5]})
               started
                 @?= Reply root (Started [BreakpointStatus (breakpointAt "app/Main.hs" 5) (Verified (Just 5))] (OutcomeStop 1 (firstStop root)) "")
-              set <- setSessionBreakpoints sessions [breakpointAt lib 9]
+              set <- setSessionBreakpoints sessions [breakpointAt lib 9] Nothing
               set @?= Reply root (BreakpointsSet [BreakpointStatus (breakpointAt lib 9) (Verified (Just 9))])
               _ <- endSession sessions
               pure ()
@@ -350,6 +352,45 @@ scriptedTests =
             -- and the third sets the new one in another file. In the same
             -- file, the new request alone would replace the old breakpoint.
             setRequests requests @?= [(Just main, [5]), (Just main, []), (Just lib, [9])]
+    , testGroup
+        "the expressions of a session after session_breakpoints"
+        [ testCase name $
+            withProject $ \root -> do
+              let evaluateReply value =
+                    on "evaluate" [Respond (object ["result" .= String value, "type" .= String "Int", "variablesReference" .= int 0])]
+                  script =
+                    atFirstStop root
+                      ++ [evaluateReply "3"]
+                      ++ [on "setBreakpoints" [Respond (breakpointsReply [Just 9])]]
+                      ++ [on "continue" [Respond Null, stopped]]
+                      ++ stopSteps root
+                      ++ [evaluateReply value | (_, value) <- expected]
+                      ++ [disconnected]
+              withPeer script $ \peer -> do
+                sessions <- newSessionsWith (peerConnector peer) 600
+                flip finally (closeSessions sessions) $ do
+                  started <- startSession sessions ((scriptedRequest root) {requestExpressions = ["x"]})
+                  started
+                    @?= Reply root (Started [] (OutcomeStop 1 ((firstStop root) {stopValues = [("x", Typed "3" "Int")]})) "")
+                  set <- setSessionBreakpoints sessions [inMain 9] newExpressions
+                  set @?= Reply root (BreakpointsSet [BreakpointStatus (inMain 9) (Verified (Just 9))])
+                  moved <- stepSession sessions ResumeContinue
+                  moved
+                    @?= Reply
+                      root
+                      (Moved (OutcomeStop 2 ((firstStop root) {stopValues = [(expr, Typed value "Int") | (expr, value) <- expected]})) "")
+                  _ <- endSession sessions
+                  pure ()
+                peerReport peer >>= (@?= [])
+                requests <- peerRequests peer
+                [argument "expression" arguments | ("evaluate", arguments) <- requests]
+                  @?= Just ("x" :: Text) : [Just expr | (expr, _) <- expected]
+        | (name, newExpressions, expected) <-
+            [ ("without new expressions, the expressions from session_start stay", Nothing, [("x", "4")])
+            , ("new expressions replace the old ones at later stops", Just ["y", "z"], [("y", "10"), ("z", "20")])
+            , ("an empty list removes the expressions for later stops", Just [], [])
+            ]
+        ]
     , testCase "hdb refuses a breakpoint request during the set-up" $
         withProject $ \root -> do
           end <- endOfSetUp root [Refuse "no"]
@@ -375,7 +416,7 @@ scriptedTests =
             sessions <- newSessionsWith (peerConnector peer) 600
             flip finally (closeSessions sessions) $ do
               _ <- startSession sessions (scriptedRequest root)
-              set <- setSessionBreakpoints sessions [inMain 5]
+              set <- setSessionBreakpoints sessions [inMain 5] Nothing
               set @?= Reply root (Moved (OutcomeEnd (EndFailed (ClientFailure (Failed "setBreakpoints" (Just "no"))))) "")
               after <- stepSession sessions ResumeContinue
               after @?= NoSession ExitEnded
@@ -404,7 +445,7 @@ scriptedTests =
               started @?= Reply root (Started [] (OutcomeRunning 1) "")
               evaluated <- evaluateInSession sessions ["1 + 1"]
               evaluated @?= Reply root ProgramRuns
-              set <- setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 5]
+              set <- setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 5] (Just ["y"])
               set @?= Reply root ProgramRuns
               ended <- endSession sessions
               ended @?= Reply root (EndedOnRequest "")
@@ -466,7 +507,7 @@ goneAtStop gone =
              isOver sessions
        , testCase (goneName gone <> ": a change of the breakpoints in a session") $
            inSession (\root -> atFirstStop root ++ [on "setBreakpoints" (goneActions gone)] ++ goneAfter gone) $ \root sessions _ -> do
-             answer <- setSessionBreakpoints sessions [inMain 5]
+             answer <- setSessionBreakpoints sessions [inMain 5] (Just ["y"])
              answer @?= Reply root (Moved (OutcomeEnd end) "")
              isOver sessions
        , testCase (goneName gone <> ": a run that is over keeps its end") $
@@ -474,7 +515,7 @@ goneAtStop gone =
              withPeer (atFirstStop root ++ lost) $ \peer -> do
                withRun (peerConnector peer) (scriptedRequest root) $ \run _ _ -> do
                  evaluateInRun run [] >>= (@?= Just ([], Just end))
-                 setRunBreakpoints run [inMain 5] >>= (@?= Just (Left end))
+                 setRunBreakpoints run [inMain 5] Nothing >>= (@?= Just (Left end))
                  stepRun run ResumeContinue >>= (@?= OutcomeEnd end)
                  finishRun run >>= (@?= "")
                peerReport peer >>= (@?= [])

@@ -57,7 +57,7 @@ data Session = Session
   , sessionExit :: TMVar Exit
   }
 
-data Command = Step Resume | Evaluate [Text] | Breakpoints [BreakpointSpec] | Finish
+data Command = Step Resume | Evaluate [Text] | Breakpoints [BreakpointSpec] (Maybe [Text]) | Finish
 
 -- | How a session ended.
 data Exit
@@ -151,9 +151,10 @@ stepSession sessions how = call sessions (Step how)
 evaluateInSession :: Sessions -> [Text] -> IO Reply
 evaluateInSession sessions expressions = call sessions (Evaluate expressions)
 
--- | Replace all breakpoints at the stop.
-setSessionBreakpoints :: Sessions -> [BreakpointSpec] -> IO Reply
-setSessionBreakpoints sessions specs = call sessions (Breakpoints specs)
+-- | Replace all breakpoints at the stop. 'Just' also replaces the expressions
+-- for later stops.
+setSessionBreakpoints :: Sessions -> [BreakpointSpec] -> Maybe [Text] -> IO Reply
+setSessionBreakpoints sessions specs expressions = call sessions (Breakpoints specs expressions)
 
 -- | End the session, and stop hdb.
 endSession :: Sessions -> IO Reply
@@ -227,8 +228,8 @@ runSession connector idle req mailbox first = do
               Just (values, Nothing) -> send run replyVar (Evaluated values) >> loop run
               Just (values, Just end) -> endWith run replyVar (EvaluatedLast values end)
               Nothing -> send run replyVar ProgramRuns >> loop run
-          Breakpoints specs ->
-            setRunBreakpoints run specs >>= \case
+          Breakpoints specs expressions ->
+            setRunBreakpoints run specs expressions >>= \case
               Just (Right statuses) -> send run replyVar (BreakpointsSet statuses) >> loop run
               Just (Left end) -> endWith run replyVar (Moved (OutcomeEnd end))
               Nothing -> send run replyVar ProgramRuns >> loop run

@@ -56,7 +56,10 @@ data Tool
   | SessionStart RunInput
   | SessionStep {action :: StepChoice}
   | SessionEvaluate {expressions :: Maybe [Text]}
-  | SessionBreakpoints {breakpoints :: Maybe [Text]}
+  | SessionBreakpoints
+      { breakpoints :: Maybe [Text]
+      , expressions :: Maybe [Text]
+      }
   | SessionEnd
   deriving (Eq, Show)
 
@@ -136,6 +139,10 @@ sessionBreakpointsDescription =
     , "and return the state of each new breakpoint."
     , "Each breakpoint has the form FILE:LINE [skip N] [if CONDITION], as in the snapshot tool."
     , "Leave out breakpoints to remove all of them."
+    , "expressions is optional."
+    , "When you give expressions, it replaces the expressions that mistnet evaluates at each later stop."
+    , "An empty list removes them."
+    , "Without expressions, the current expressions stay."
     , "This works only at a stop: hdb cannot change breakpoints while the program runs."
     ]
 
