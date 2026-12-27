@@ -52,7 +52,8 @@ data RunRequest = RunRequest
   , requestBreakpoints :: [BreakpointSpec]
   , requestExceptionStops :: ExceptionStops
   , requestExpressions :: [Text]
-  -- ^ mistnet evaluates them at each stop, in the top stack frame.
+  -- ^ mistnet evaluates them at each stop, in the top stack frame, until
+  -- new expressions replace them.
   , requestLoadTimeout :: Seconds
   , requestStopTimeout :: Seconds
   , requestHdb :: Maybe FilePath
@@ -161,7 +162,7 @@ data Stop = Stop
   -- ^ The stack, top frame first.
   , stopLocals :: [Local]
   , stopValues :: [(Text, Evaluation)]
-  -- ^ Each expression of the request, and its result.
+  -- ^ Each expression for the stop, and its result.
   , stopProblems :: [Failure]
   -- ^ Why mistnet could not get a part of this stop. Only 'ClientFailure'
   -- or 'UnreadableReply'.

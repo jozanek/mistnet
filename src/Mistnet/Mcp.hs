@@ -96,9 +96,10 @@ handleTool sessions _ tool =
     SessionEvaluate {expressions} -> case fromMaybe [] expressions of
       [] -> pure "mistnet: give at least one expression."
       given -> renderSessionReply <$> evaluateInSession sessions given
-    SessionBreakpoints {breakpoints} -> case traverse parseBreakpointSpec (fromMaybe [] breakpoints) of
-      Left problem -> pure ("mistnet: " <> problem)
-      Right specs -> renderSessionReply <$> setSessionBreakpoints sessions specs
+    SessionBreakpoints {breakpoints, expressions} ->
+      case traverse parseBreakpointSpec (fromMaybe [] breakpoints) of
+        Left problem -> pure ("mistnet: " <> problem)
+        Right specs -> renderSessionReply <$> setSessionBreakpoints sessions specs expressions
     SessionEnd -> renderSessionReply <$> endSession sessions
   where
     withRequest build options run = build options >>= either (pure . ("mistnet: " <>)) run

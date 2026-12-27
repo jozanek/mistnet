@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The MCP tool `session_breakpoints` now takes an optional `expressions`
+  argument. When you give `expressions`, it replaces the expressions that
+  mistnet evaluates at each later stop. An empty list removes them. Without
+  `expressions`, the current expressions stay. To change only the
+  expressions, send the current breakpoints again. Before, a session kept
+  the expressions from `session_start` until the end.
 - `mistnet --version` prints the version of mistnet. The CLI and the MCP
   server now take the version from `mistnet.cabal`.
 - The skill file and the `snapshot` tool description now explain `Cannot
@@ -54,6 +60,11 @@
   the stop limit: the field `optionsStops` is now `snapshotStops`.
   `buildSnapshotRequest` and `SnapshotCommand` take a `SnapshotOptions`, and
   `buildRunRequest` takes a `RunOptions`.
+- For code that imports the library: `SessionBreakpoints` in
+  `Mistnet.Mcp.Tool` now has the field `expressions :: Maybe [Text]`.
+  `setSessionBreakpoints` in `Mistnet.Session` and `setRunBreakpoints` in
+  `Mistnet.Run` now take an extra `Maybe [Text]` argument for the new
+  expressions.
 
 ## 0.3.0.0 (2026-12-20)
 

@@ -56,7 +56,10 @@ data Tool
   | SessionStart RunInput
   | SessionStep {action :: StepChoice}
   | SessionEvaluate {expressions :: Maybe [Text]}
-  | SessionBreakpoints {breakpoints :: Maybe [Text]}
+  | SessionBreakpoints
+      { breakpoints :: Maybe [Text]
+      , expressions :: Maybe [Text]
+      }
   | SessionEnd
   deriving (Eq, Show)
 
@@ -93,7 +96,8 @@ sessionStartDescription =
     , "so each later call takes less than a second, not a new load of the project."
     , "This call loads the project, sets the breakpoints, runs the program to its first stop,"
     , "and returns the stop as the snapshot tool does."
-    , "The fields mean the same as in the snapshot tool. The expressions are evaluated at each stop."
+    , "The fields mean the same as in the snapshot tool."
+    , "mistnet evaluates the expressions at each stop. session_breakpoints can replace them."
     , "Then use session_step, session_evaluate, session_breakpoints and session_end."
     , "\n\nTo find the right condition for a breakpoint: start without a condition,"
     , "look at the values with session_evaluate, replace the breakpoint with one that has the condition"
@@ -136,6 +140,11 @@ sessionBreakpointsDescription =
     , "and return the state of each new breakpoint."
     , "Each breakpoint has the form FILE:LINE [skip N] [if CONDITION], as in the snapshot tool."
     , "Leave out breakpoints to remove all of them."
+    , "When you give expressions, it replaces the expressions that mistnet evaluates at each later stop."
+    , "An empty list removes them."
+    , "Without expressions, the current expressions stay."
+    , "To change only the expressions, send the current breakpoints again:"
+    , "a call without breakpoints removes all of them."
     , "This works only at a stop: hdb cannot change breakpoints while the program runs."
     ]
 

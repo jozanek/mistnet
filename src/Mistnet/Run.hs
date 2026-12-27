@@ -33,6 +33,7 @@ module Mistnet.Run
   ) where
 
 import Control.Exception (bracket, finally)
+import Data.Foldable (traverse_)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -57,6 +58,8 @@ data Run = Run
 
 data RunState = RunState
   { statePhase :: Phase
+  , stateExpressions :: [Text]
+  -- ^ The expressions to evaluate at each stop.
   , stateStops :: Int
   -- ^ The number of stops so far.
   , stateShown :: Int
@@ -138,7 +141,7 @@ withRun connect given action = do
               action run statuses outcome
 
 newRun :: RunRequest -> Phase -> IO Run
-newRun req phase = Run req <$> newIORef (RunState phase 0 0)
+newRun req phase = Run req <$> newIORef (RunState phase (requestExpressions req) 0 0)
 
 -- | Let the program go on from the stop, and wait for the next stop or the
 -- end. While the program runs (after a stop timeout), only wait again: hdb
@@ -165,15 +168,18 @@ evaluateInRun run expressions =
     Over _ end -> pure (Just ([], Just end))
     _ -> pure Nothing
 
--- | Replace all breakpoints at the stop. 'Nothing' when the program has no
--- stop: hdb does not answer @setBreakpoints@ while the program runs. A
--- failure ends the run.
-setRunBreakpoints :: Run -> [BreakpointSpec] -> IO (Maybe (Either End [BreakpointStatus]))
-setRunBreakpoints run specs =
+-- | Replace all breakpoints at the stop. 'Just' also replaces the expressions
+-- for later stops. The result is 'Nothing' when the program has no stop: hdb
+-- does not answer @setBreakpoints@ while the program runs. A failure ends the
+-- run.
+setRunBreakpoints :: Run -> [BreakpointSpec] -> Maybe [Text] -> IO (Maybe (Either End [BreakpointStatus]))
+setRunBreakpoints run specs expressions =
   phaseOf run >>= \case
     AtStop live _ ->
       replaceBreakpoints (liveBreakpoints live) specs >>= \case
-        Right statuses -> pure (Just (Right statuses))
+        Right statuses -> do
+          traverse_ (setExpressions run) expressions
+          pure (Just (Right statuses))
         Left failure -> Just . Left <$> endRun run (liveClient live) failure
     Over _ end -> pure (Just (Left end))
     _ -> pure Nothing
@@ -244,11 +250,15 @@ clientOf = \case
 setPhase :: Run -> Phase -> IO ()
 setPhase run phase = modifyIORef' (runState run) (\s -> s {statePhase = phase})
 
+setExpressions :: Run -> [Text] -> IO ()
+setExpressions run expressions = modifyIORef' (runState run) (\s -> s {stateExpressions = expressions})
+
 -- | The outcome of a wait. It also keeps the new phase.
 settle :: Run -> Live -> Wait -> IO Outcome
 settle run live waited = case waited of
   Stopped point -> do
-    stop <- lookAt client point (requestExpressions (runRequest run))
+    expressions <- stateExpressions <$> readIORef (runState run)
+    stop <- lookAt client point expressions
     stops <- (+ 1) . stateStops <$> readIORef (runState run)
     modifyIORef' (runState run) (\s -> s {statePhase = AtStop live point, stateStops = stops})
     maybe (OutcomeStop stops stop) (OutcomeLastStop stops stop) <$> endOf run

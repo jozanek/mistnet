@@ -19,10 +19,15 @@ module ScriptedTests
   ) where
 
 import Control.Exception (finally)
-import Data.Aeson (FromJSON, Key, Value (..), object, withObject, (.:), (.=))
+import Data.Aeson (FromJSON, Key, Value (..), object, toJSON, withObject, (.:), (.=))
 import Data.Aeson.Types (parseMaybe)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Text (Text)
+import MCP.Server (Content (..), ToolResult (..), anonymousContext)
+import MCP.Server qualified as Mcp
+import Mistnet.Mcp (mcpTools)
+import Mistnet.Render (renderSessionReply)
 import Mistnet.Run (evaluateInRun, finishRun, setRunBreakpoints, stepRun, withRun)
 import Mistnet.Run.Types
 import Mistnet.Session
@@ -340,7 +345,7 @@ scriptedTests =
               started <- startSession sessions ((scriptedRequest root) {requestBreakpoints = [breakpointAt "app/Main.hs" 5]})
               started
                 @?= Reply root (Started [BreakpointStatus (breakpointAt "app/Main.hs" 5) (Verified (Just 5))] (OutcomeStop 1 (firstStop root)) "")
-              set <- setSessionBreakpoints sessions [breakpointAt lib 9]
+              set <- setSessionBreakpoints sessions [breakpointAt lib 9] Nothing
               set @?= Reply root (BreakpointsSet [BreakpointStatus (breakpointAt lib 9) (Verified (Just 9))])
               _ <- endSession sessions
               pure ()
@@ -350,6 +355,95 @@ scriptedTests =
             -- and the third sets the new one in another file. In the same
             -- file, the new request alone would replace the old breakpoint.
             setRequests requests @?= [(Just main, [5]), (Just main, []), (Just lib, [9])]
+    , testGroup
+        "the expressions of a session after session_breakpoints"
+        [ testCase name $
+            withProject $ \root -> do
+              let main = root </> "app" </> "Main.hs"
+                  script =
+                    startUp [on "setBreakpoints" [breakpointReply True]] [stopped]
+                      ++ stopSteps root
+                      ++ [evaluateReply "3"]
+                      ++ [on "setBreakpoints" [Respond (breakpointsReply [])]]
+                      ++ [on "setBreakpoints" [Respond (breakpointsReply [Just line])] | line <- newLines]
+                      ++ [on "next" [Respond Null, stopped]]
+                      ++ stopSteps root
+                      ++ [evaluateReply value | (_, value) <- expected]
+                      ++ [disconnected]
+              withPeer script $ \peer -> do
+                sessions <- newSessionsWith (peerConnector peer) 600
+                let call name' arguments' =
+                      snd (mcpTools sessions) anonymousContext name' (Map.fromList arguments') >>= \case
+                        Right (Mcp.Complete ToolResult {toolResultIsError = False, toolResultContent = [ContentText text]}) ->
+                          pure text
+                        other -> assertFailure ("expected tool text, got " ++ show other)
+                flip finally (closeSessions sessions) $ do
+                  started <-
+                    call
+                      "session_start"
+                      [ ("project", toJSON root)
+                      , ("breakpoints", toJSON ["app/Main.hs:5" :: Text])
+                      , ("expressions", toJSON ["x" :: Text])
+                      , ("timeout", toJSON (5 :: Int))
+                      ]
+                  started
+                    @?= renderSessionReply
+                      ( Reply
+                          root
+                          ( Started
+                              [BreakpointStatus (inMain 5) (Verified (Just 5))]
+                              (OutcomeStop 1 ((firstStop root) {stopValues = [("x", Typed "3" "Int")]}))
+                              ""
+                          )
+                      )
+                  set <- call "session_breakpoints" arguments
+                  set
+                    @?= renderSessionReply
+                      (Reply root (BreakpointsSet [BreakpointStatus (inMain line) (Verified (Just line)) | line <- newLines]))
+                  moved <- call "session_step" [("action", toJSON ("next" :: Text))]
+                  moved
+                    @?= renderSessionReply
+                      ( Reply
+                          root
+                          ( Moved
+                              (OutcomeStop 2 ((firstStop root) {stopValues = [(expr, Typed value "Int") | (expr, value) <- expected]}))
+                              ""
+                          )
+                      )
+                  _ <- call "session_end" []
+                  pure ()
+                peerReport peer >>= (@?= [])
+                requests <- peerRequests peer
+                setRequests requests @?= (Just main, [5]) : (Just main, []) : [(Just main, [line]) | line <- newLines]
+                [argument "expression" arguments' | ("evaluate", arguments') <- requests]
+                  @?= Just ("x" :: Text) : [Just expr | (expr, _) <- expected]
+        | (name, arguments, newLines, expected) <-
+            [
+              ( "without expressions, the expressions from session_start stay"
+              , [("breakpoints", toJSON ["app/Main.hs:9" :: Text])]
+              , [9]
+              , [("x", "4")]
+              )
+            ,
+              ( "new expressions replace the old ones at later stops"
+              , [("breakpoints", toJSON ["app/Main.hs:9" :: Text]), ("expressions", toJSON ["y" :: Text, "z"])]
+              , [9]
+              , [("y", "10"), ("z", "20")]
+              )
+            ,
+              ( "an empty list removes the expressions for later stops"
+              , [("breakpoints", toJSON ["app/Main.hs:9" :: Text]), ("expressions", toJSON ([] :: [Text]))]
+              , [9]
+              , []
+              )
+            ,
+              ( "only expressions removes all breakpoints and replaces the expressions"
+              , [("expressions", toJSON ["y" :: Text])]
+              , []
+              , [("y", "10")]
+              )
+            ]
+        ]
     , testCase "hdb refuses a breakpoint request during the set-up" $
         withProject $ \root -> do
           end <- endOfSetUp root [Refuse "no"]
@@ -375,7 +469,7 @@ scriptedTests =
             sessions <- newSessionsWith (peerConnector peer) 600
             flip finally (closeSessions sessions) $ do
               _ <- startSession sessions (scriptedRequest root)
-              set <- setSessionBreakpoints sessions [inMain 5]
+              set <- setSessionBreakpoints sessions [inMain 5] Nothing
               set @?= Reply root (Moved (OutcomeEnd (EndFailed (ClientFailure (Failed "setBreakpoints" (Just "no"))))) "")
               after <- stepSession sessions ResumeContinue
               after @?= NoSession ExitEnded
@@ -404,7 +498,7 @@ scriptedTests =
               started @?= Reply root (Started [] (OutcomeRunning 1) "")
               evaluated <- evaluateInSession sessions ["1 + 1"]
               evaluated @?= Reply root ProgramRuns
-              set <- setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 5]
+              set <- setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 5] (Just ["y"])
               set @?= Reply root ProgramRuns
               ended <- endSession sessions
               ended @?= Reply root (EndedOnRequest "")
@@ -437,7 +531,7 @@ goneAtStop gone =
       withProject $ \root -> do
         scripted <-
           runScripted root (\r -> r {requestExpressions = ["x", "y"]}) limit $
-            atFirstStop root ++ [evaluated, on "evaluate" (goneActions gone)] ++ goneAfter gone
+            atFirstStop root ++ [evaluateReply "3", on "evaluate" (goneActions gone)] ++ goneAfter gone
         scriptedReport scripted @?= []
         resultStops (scriptedResult scripted) @?= [(firstStop root) {stopValues = values}]
         resultEnd (scriptedResult scripted) @?= RunEnded end
@@ -454,7 +548,7 @@ goneAtStop gone =
              isOver sessions
        , testCase (goneName gone <> ": an evaluation in a session keeps the values before it")
            $ inSession
-             (\root -> atFirstStop root ++ take 1 (stopSteps root) ++ [evaluated, on "evaluate" (goneActions gone)] ++ goneAfter gone)
+             (\root -> atFirstStop root ++ take 1 (stopSteps root) ++ [evaluateReply "3", on "evaluate" (goneActions gone)] ++ goneAfter gone)
            $ \root sessions _ -> do
              answer <- evaluateInSession sessions ["x", "y"]
              answer @?= Reply root (EvaluatedLast values end "")
@@ -466,7 +560,7 @@ goneAtStop gone =
              isOver sessions
        , testCase (goneName gone <> ": a change of the breakpoints in a session") $
            inSession (\root -> atFirstStop root ++ [on "setBreakpoints" (goneActions gone)] ++ goneAfter gone) $ \root sessions _ -> do
-             answer <- setSessionBreakpoints sessions [inMain 5]
+             answer <- setSessionBreakpoints sessions [inMain 5] (Just ["y"])
              answer @?= Reply root (Moved (OutcomeEnd end) "")
              isOver sessions
        , testCase (goneName gone <> ": a run that is over keeps its end") $
@@ -474,7 +568,7 @@ goneAtStop gone =
              withPeer (atFirstStop root ++ lost) $ \peer -> do
                withRun (peerConnector peer) (scriptedRequest root) $ \run _ _ -> do
                  evaluateInRun run [] >>= (@?= Just ([], Just end))
-                 setRunBreakpoints run [inMain 5] >>= (@?= Just (Left end))
+                 setRunBreakpoints run [inMain 5] Nothing >>= (@?= Just (Left end))
                  stepRun run ResumeContinue >>= (@?= OutcomeEnd end)
                  finishRun run >>= (@?= "")
                peerReport peer >>= (@?= [])
@@ -482,8 +576,6 @@ goneAtStop gone =
   where
     failure = ClientFailure (goneError gone)
     end = goneEnd gone
-    evaluated =
-      on "evaluate" [Respond (object ["result" .= String "3", "type" .= String "Int", "variablesReference" .= int 0])]
     values = [("x", Typed "3" "Int"), ("y", CouldNotEvaluate failure)]
     lost = on "stackTrace" (goneActions gone) : goneAfter gone
     emptyStop root = (firstStop root) {stopFrames = [], stopLocals = [], stopProblems = [failure]}
@@ -612,6 +704,11 @@ endOfSetUp root actions = do
 -- | A breakpoint in @app/Main.hs@.
 inMain :: Int -> BreakpointSpec
 inMain = breakpointAt "app/Main.hs"
+
+-- | An @evaluate@ step that returns this @Int@ value.
+evaluateReply :: Text -> Step
+evaluateReply value =
+  on "evaluate" [Respond (object ["result" .= String value, "type" .= String "Int", "variablesReference" .= int 0])]
 
 -- | A @stopped@ event of thread 1.
 stopped :: Action

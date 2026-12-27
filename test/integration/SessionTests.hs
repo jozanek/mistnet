@@ -53,7 +53,7 @@ sessionTests =
             , (,) "evaluate x and show (x + 1)" <$> evaluateInSession sessions ["x", "show (x + 1)"]
             , (,) "next" <$> stepSession sessions ResumeNext
             , (,) "next" <$> stepSession sessions ResumeNext
-            , (,) "breakpoints: line 12" <$> setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 12]
+            , (,) "breakpoints: line 12" <$> setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 12] Nothing
             , (,) "continue" <$> stepSession sessions ResumeContinue
             , (,) "evaluate r" <$> evaluateInSession sessions ["r"]
             , (,) "continue" <$> stepSession sessions ResumeContinue
@@ -69,7 +69,7 @@ sessionTests =
             startSession sessions (defaultRequest root "app/Main.hs") {requestBreakpoints = [breakpointAt "app/Main.hs" 7]}
           assertStopped started
           let specs = [breakpointAt "app/Main.hs" 17, breakpointAt "app/Main.hs" 9]
-          set <- setSessionBreakpoints sessions specs
+          set <- setSessionBreakpoints sessions specs Nothing
           answerOf set
             @?= Just (BreakpointsSet [BreakpointStatus spec (Verified (Just (breakpointLine spec))) | spec <- specs])
           moves <- replicateM 4 (stepSession sessions ResumeContinue)
@@ -87,7 +87,7 @@ sessionTests =
             answerOf started @?= Just (Started [] (OutcomeRunning 3) "waiting\n")
             evaluated <- evaluateInSession sessions ["1 + 1"]
             answerOf evaluated @?= Just ProgramRuns
-            set <- setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 9]
+            set <- setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 9] Nothing
             answerOf set @?= Just ProgramRuns
             stepped <- stepSession sessions ResumeContinue
             answerOf stepped @?= Just (Moved (OutcomeRunning 3) "")
@@ -199,6 +199,56 @@ sessionTests =
           running @?= []
           after <- callTool server 6 "session_step" ["action" .= ("next" :: Text)]
           after @?= "There is no open session. Start a session first.\n"
+    , testCase "session_breakpoints keeps, removes and replaces expressions" $ do
+        root <- makeAbsolute "test/integration/programs/counter"
+        withAgent ["mcp"] $ \agent (input, output) -> do
+          let server = Server input output
+          handshake server
+          started <-
+            callTool
+              server
+              2
+              "session_start"
+              [ "project" .= root
+              , "breakpoints" .= (["app/Main.hs:17"] :: [Text])
+              , "expressions" .= (["itemName item", "doubled"] :: [Text])
+              ]
+          assertContains started "itemName item :: String = \"apple\""
+          assertContains started "doubled :: Int = 6"
+          -- Without expressions, the expressions from session_start stay.
+          _ <- callTool server 3 "session_breakpoints" ["breakpoints" .= (["app/Main.hs:17"] :: [Text])]
+          second <- callTool server 4 "session_step" ["action" .= ("continue" :: Text)]
+          assertContains second "itemName item :: String = \"bread\""
+          assertContains second "doubled :: Int = 10"
+          -- An empty list removes the expressions for later stops.
+          _ <-
+            callTool
+              server
+              5
+              "session_breakpoints"
+              ["breakpoints" .= (["app/Main.hs:17"] :: [Text]), "expressions" .= ([] :: [Text])]
+          third <- callTool server 6 "session_step" ["action" .= ("continue" :: Text)]
+          assertContains third "Stop 3: breakpoint"
+          assertBool (T.unpack third) (not ("Expressions:" `T.isInfixOf` third))
+          -- New expressions replace the old ones at later stops.
+          _ <-
+            callTool
+              server
+              7
+              "session_breakpoints"
+              [ "breakpoints" .= (["app/Main.hs:9"] :: [Text])
+              , "expressions" .= (["sum (map itemPrice items)"] :: [Text])
+              ]
+          fourth <- callTool server 8 "session_step" ["action" .= ("continue" :: Text)]
+          assertContains fourth "Stop 4: breakpoint"
+          assertContains fourth "sum (map itemPrice items) :: Int = 15"
+          assertBool (T.unpack fourth) (not ("doubled" `T.isInfixOf` fourth))
+          pid <- agentPid agent
+          processes <- descendants pid
+          finished <- callTool server 9 "session_step" ["action" .= ("continue" :: Text)]
+          assertContains finished "End: the program finished."
+          running <- stillRunning 50 processes
+          running @?= []
     , testCase "the end of stdin ends the session and stops hdb" $ do
         root <- makeAbsolute "test/integration/programs/counter"
         withAgent ["mcp"] $ \agent (input, output) -> do
