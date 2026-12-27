@@ -197,16 +197,19 @@ localText local =
   textLines (localName local <> maybe "" (" :: " <>) (localType local) <> " = " <> fromMaybe "_" (localValue local))
 
 -- | hdb answers one request after the other, and it cannot cancel an
--- evaluation. So an @evaluate@ request without a reply in time can block
--- later requests.
+-- evaluation. So an @evaluate@ request without a reply in time blocks later
+-- requests. In a session, an @evaluate@ timeout keeps the session open. A
+-- step or a breakpoint change without a reply ends it.
 valueText :: (Text, Evaluation) -> [Text]
 valueText (expression, evaluation) =
   textLines $ case evaluation of
     CouldNotEvaluate (ClientFailure err@(NoReply "evaluate" _)) ->
       couldNotEvaluate
         ( clientErrorText err
-            <> ". hdb may still evaluate this expression."
-            <> " Later requests wait for it. If they fail too, start a new session."
+            <> ". hdb may still evaluate this expression, or one before it."
+            <> " Later requests wait for it. If it does not finish, start again without it."
+            <> " In a session, evaluate again to wait."
+            <> " A step or breakpoint change without an answer ends the session."
         )
     CouldNotEvaluate failure -> couldNotEvaluate (failureText failure)
     Threw exception -> expression <> ": the evaluation threw an exception: " <> exception
