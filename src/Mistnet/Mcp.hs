@@ -21,6 +21,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Lazy qualified as TL
+import Data.Version (showVersion)
 import MCP.Server
 import MCP.Server.Derive
 import Mistnet.Breakpoints (parseBreakpointSpec)
@@ -39,6 +40,7 @@ import Mistnet.Session
   , stepSession
   )
 import Mistnet.Snapshot
+import Paths_mistnet qualified
 
 runMcpServer :: IO ()
 runMcpServer = do
@@ -48,7 +50,7 @@ runMcpServer = do
   runMcpServerStdio
     McpServerInfo
       { serverName = "mistnet"
-      , serverVersion = "0.3.0.0"
+      , serverVersion = T.pack (showVersion Paths_mistnet.version)
       , serverInstructions =
           "Debug a Haskell program with hdb, the debugger for GHC: "
             <> "see the stack, the local variables and the values of expressions at a breakpoint or at an exception. "

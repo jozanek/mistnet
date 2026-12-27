@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `mistnet --version` prints the version of mistnet. The CLI and the MCP
+  server now take the version from `mistnet.cabal`.
 - When the connection to hdb closes at a stop, a debug session now ends at
   once, and the text says `mistnet failed: hdb closed the connection`.
   Before, `session_start` and `session_step` said that the session is open,

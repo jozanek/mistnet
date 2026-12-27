@@ -18,6 +18,7 @@ import Data.Aeson (Object, Value, decodeStrict, encode, object, withObject, (.:)
 import Data.Aeson.Types (Pair, Parser, parseMaybe)
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
+import Data.List (stripPrefix)
 import Data.Text (Text)
 import Data.Text qualified as T
 import MistnetProcess (mistnetProcess)
@@ -32,7 +33,12 @@ mcpTests :: TestTree
 mcpTests =
   testGroup
     "MCP"
-    [ testCase "the server lists the snapshot tool and the session tools" $
+    [ testCase "the server gives its name and the version from mistnet.cabal" $ do
+        version <- cabalVersion
+        withServerReply $ \_ reply -> do
+          info <- expectJust ("the serverInfo in " ++ show reply) (parseMaybe serverInfo reply)
+          info @?= ("mistnet", T.pack version)
+    , testCase "the server lists the snapshot tool and the session tools" $
         withServer $ \server -> do
           reply <- call server 2 "tools/list" (object [])
           names <- expectJust "tool names" (parseMaybe toolNames reply)
@@ -69,7 +75,10 @@ data Server = Server Handle Handle
 
 -- | Start the server, and do the MCP handshake.
 withServer :: (Server -> IO a) -> IO a
-withServer action = do
+withServer action = withServerReply (\server _ -> action server)
+
+withServerReply :: (Server -> Value -> IO a) -> IO a
+withServerReply action = do
   devNull <- openFile "/dev/null" WriteMode
   mcpProcess <- mistnetProcess ["mcp"]
   bracket
@@ -78,15 +87,18 @@ withServer action = do
     $ \case
       (Just input, Just output, _, _) -> do
         let server = Server input output
-        handshake server
-        action server
+        reply <- handshakeReply server
+        action server reply
       _ -> assertFailure "cannot start mistnet mcp"
 
 -- | The MCP handshake: the initialize request, then the initialized
 -- notification.
 handshake :: Server -> IO ()
-handshake server = do
-  _ <-
+handshake = void . handshakeReply
+
+handshakeReply :: Server -> IO Value
+handshakeReply server = do
+  reply <-
     call server 1 "initialize" $
       object
         [ "protocolVersion" .= ("2025-06-18" :: Text)
@@ -94,6 +106,7 @@ handshake server = do
         , "clientInfo" .= object ["name" .= ("mistnet-test" :: Text), "version" .= ("0" :: Text)]
         ]
   send server (object ["jsonrpc" .= ("2.0" :: Text), "method" .= ("notifications/initialized" :: Text)])
+  pure reply
 
 -- | Send a request, and wait for the reply with the same id.
 call :: Server -> Int -> Text -> Value -> IO Value
@@ -134,6 +147,12 @@ toolCall requestId name arguments =
 toolParams :: Text -> [Pair] -> Value
 toolParams name arguments = object ["name" .= name, "arguments" .= object arguments]
 
+serverInfo :: Value -> Parser (Text, Text)
+serverInfo = withObject "reply" $ \o -> do
+  result <- o .: "result"
+  info <- result .: "serverInfo"
+  (,) <$> info .: "name" <*> info .: "version"
+
 toolNames :: Value -> Parser [Text]
 toolNames = withObject "reply" $ \o -> do
   result <- o .: "result"
@@ -155,3 +174,11 @@ isError = withObject "reply" $ \o -> do
 
 expectJust :: String -> Maybe a -> IO a
 expectJust what = maybe (assertFailure ("cannot read " ++ what)) pure
+
+-- | The version in @mistnet.cabal@.
+cabalVersion :: IO String
+cabalVersion = do
+  cabalFile <- readFile "mistnet.cabal"
+  case [dropWhile (== ' ') rest | line <- lines cabalFile, Just rest <- [stripPrefix "version:" line]] of
+    [version] | not (null version) -> pure version
+    other -> assertFailure ("expected one version line in mistnet.cabal, got " ++ show other)
