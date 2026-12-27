@@ -133,7 +133,8 @@ between the calls of the agent.
   stop, also inside a called function). It returns the next stop or the
   end of the program.
 - `session_evaluate`: evaluate expressions at the stop.
-- `session_breakpoints`: replace all breakpoints, at a stop.
+- `session_breakpoints`: replace all breakpoints, at a stop. It can also
+  replace the expressions for later stops.
 - `session_end`: end the session, and stop the program and hdb.
 
 There is one session at a time. A session ends after 10 minutes without a
