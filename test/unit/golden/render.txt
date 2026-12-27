@@ -17,7 +17,7 @@ Stop 1: breakpoint
         error, called at app/Main.hs:4:23 in main:Main
     y: <interactive>:1:1: error: [GHC-88464]
           Variable not in scope: y
-    z: mistnet could not evaluate it: hdb did not answer the evaluate request within 30 s
+    z: mistnet could not evaluate it: hdb did not answer the evaluate request within 30 s. hdb may still evaluate this expression. Later requests wait for it. If they fail too, start a new session.
 
 Stop 2: exception
   Exception: ErrorCall: Prelude.head: empty list
