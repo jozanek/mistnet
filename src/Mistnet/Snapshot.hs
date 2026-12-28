@@ -31,6 +31,8 @@ data SnapshotResult = SnapshotResult
   { resultProjectRoot :: FilePath
   , resultBreakpoints :: [BreakpointStatus]
   , resultStops :: [Stop]
+  , resultConditionErrors :: [Text]
+  -- ^ Each distinct error from a breakpoint condition during the run.
   , resultOutput :: Text
   -- ^ What the program wrote to stdout and stderr.
   , resultEnd :: SnapshotEnd
@@ -63,7 +65,8 @@ runSnapshotWith :: Connector -> SnapshotRequest -> IO SnapshotResult
 runSnapshotWith connector req = withRun connector (snapshotRunRequest req) $ \run statuses first -> do
   (stops, end) <- collect run [] first
   output <- finishRun run
-  pure (SnapshotResult (runRoot run) statuses stops output end)
+  errors <- newConditionErrors run
+  pure (SnapshotResult (runRoot run) statuses stops errors output end)
   where
     collect run stops outcome = case outcome of
       OutcomeStop n stop

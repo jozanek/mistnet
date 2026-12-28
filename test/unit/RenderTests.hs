@@ -49,13 +49,13 @@ renderTests =
           , (ClientFailure (Failed "next" Nothing), "hdb could not do next: no message")
           ]
     , testCase "a failed load has no line about the program output" $
-        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (RunEnded (EndLoadFailed "Error: x\nsecond line")))
+        renderSnapshot (SnapshotResult "/work/demo" [] [] [] "" (RunEnded (EndLoadFailed "Error: x\nsecond line")))
           @?= "End: hdb could not load the project. Its output:\n  Error: x\n  second line\n"
     , testCase "a failed session without a stop has no line about the program output" $
-        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (RunEnded (EndFailed (NoHdb (Just "/opt/hdb")))))
+        renderSnapshot (SnapshotResult "/work/demo" [] [] [] "" (RunEnded (EndFailed (NoHdb (Just "/opt/hdb")))))
           @?= "End: mistnet failed: cannot find hdb at /opt/hdb\n"
     , testCase "a program that ran without output says so" $
-        renderSnapshot (SnapshotResult "/work/demo" [] [] "" (RunEnded EndFinished))
+        renderSnapshot (SnapshotResult "/work/demo" [] [] [] "" (RunEnded EndFinished))
           @?= "Program output: none\n\nEnd: the program finished.\n"
     , testCase "the text of each answer for a breakpoint" $
         mapM_
@@ -90,18 +90,18 @@ renderTests =
         let stillRuns =
               "The program did not stop or finish within 60 s. It still runs, and the session is open.\
               \ Step to wait for a stop, or end the session.\n"
-        session (Started [] (OutcomeRunning 60) "waiting\n") @?= "Program output:\n  waiting\n\n" <> stillRuns
-        session (Moved (OutcomeRunning 60) "") @?= stillRuns
+        session (Started [] (OutcomeRunning 60) [] "waiting\n") @?= "Program output:\n  waiting\n\n" <> stillRuns
+        session (Moved (OutcomeRunning 60) [] "") @?= stillRuns
         session ProgramRuns
           @?= "The program runs, so there is no stop. Step to wait for a stop, or end the session.\n"
     , testCase "the answers that end a session" $ do
-        session (Moved (OutcomeEnd EndFinished) "done\n")
+        session (Moved (OutcomeEnd EndFinished) [] "done\n")
           @?= "New program output:\n  done\n\nEnd: the program finished.\nThe session is over.\n"
-        session (Started [] (OutcomeEnd (EndLoadFailed "Error: x")) "")
+        session (Started [] (OutcomeEnd (EndLoadFailed "Error: x")) [] "")
           @?= "End: hdb could not load the project. Its output:\n  Error: x\nThe session is over.\n"
         let closed = ClientFailure (Closed ClosedByHdb)
             lastStop = Stop "breakpoint" Nothing [] [] [] [closed]
-        session (Moved (OutcomeLastStop 2 lastStop (EndFailed closed)) "")
+        session (Moved (OutcomeLastStop 2 lastStop (EndFailed closed)) [] "")
           @?= "Stop 2: breakpoint\n  Stack: none\n  Locals: none\n  Problem: hdb closed the connection\n\n\
               \End: mistnet failed: hdb closed the connection\nThe session is over.\n"
         session (EvaluatedLast [("x", Typed "1" "Int"), ("y", CouldNotEvaluate closed)] (EndFailed closed) "")
@@ -110,8 +110,18 @@ renderTests =
         session (EvaluatedLast [] (EndAborted "Aborted debugger thread: boom\n\nsecond line\n") "")
           @?= "End: hdb ended the debug session before the program finished. Its last message:\n\
               \  Aborted debugger thread: boom\n\n  second line\nThe session is over.\n"
-        session (EndedOnRequest "")
+        session (EndedOnRequest [] "")
           @?= "End: mistnet ended the session. The program did not finish.\n"
+        session (EndedOnRequest ["Variable not in scope: nope"] "")
+          @?= "Breakpoint condition errors:\n  Variable not in scope: nope\n\n\
+              \End: mistnet ended the session. The program did not finish.\n"
+        let errors n = ["err " <> T.pack (show i) | i <- [1 .. n :: Int]]
+        session (EndedOnRequest (errors 5) "")
+          @?= "Breakpoint condition errors:\n  err 1\n  err 2\n  err 3\n  err 4\n  err 5\n\n\
+              \End: mistnet ended the session. The program did not finish.\n"
+        session (EndedOnRequest (errors 17) "")
+          @?= "Breakpoint condition errors:\n  err 1\n  err 2\n  err 3\n  err 4\n  err 5\n  (and 12 more)\n\n\
+              \End: mistnet ended the session. The program did not finish.\n"
         session (StartFailed (ExitFailed "hdb: permission denied"))
           @?= "End: mistnet failed: the session failed before its first stop: hdb: permission denied\n\
               \The session is over.\n"
@@ -147,7 +157,7 @@ renderTests =
                 , stopProblems = []
                 }
         -- Two failures give one note, and without _ only the unknown-type note comes.
-        assertEndsWith (renderSnapshot (SnapshotResult "/work/demo" [] [stop] "" StopLimit)) $
+        assertEndsWith (renderSnapshot (SnapshotResult "/work/demo" [] [stop] [] "" StopLimit)) $
           "End: mistnet ended the session after 1 stop. The program did not finish.\n" <> note
         session (Evaluated [("show ids", Untyped err)])
           @?= "Expressions:\n  show ids: " <> T.replace "\n" "\n    " err <> "\n" <> note
@@ -160,13 +170,13 @@ renderTests =
             <> "\nEnd: mistnet failed: hdb closed the connection\nThe session is over.\n"
             <> note
         let lazyStop = stop {stopLocals = [Local "ids" (Just "Set Int") Nothing]}
-        assertEndsWith (session (Started [] (OutcomeStop 1 lazyStop) "")) $
+        assertEndsWith (session (Started [] (OutcomeStop 1 lazyStop) [] "")) $
           "\nNote: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it.\n"
             <> note
         -- After a step, the note about _ is omitted, while the unknown-type note still comes.
-        assertEndsWith (session (Moved (OutcomeStop 2 lazyStop) "")) $
+        assertEndsWith (session (Moved (OutcomeStop 2 lazyStop) [] "")) $
           "The session is open, and the program is stopped.\n" <> note
-        assertEndsWith (session (Moved (OutcomeLastStop 2 lazyStop (EndFailed closed)) "")) $
+        assertEndsWith (session (Moved (OutcomeLastStop 2 lazyStop (EndFailed closed)) [] "")) $
           "End: mistnet failed: hdb closed the connection\nThe session is over.\n" <> note
     , testCase "a value or a thrown exception with the unknown-type text gets no note" $
         session
@@ -205,7 +215,7 @@ renderTests =
                 }
             cut2001 =
               "(cut: 2,000 of 2,001 characters. Ask for a part, for example take 500 (drop 2000 (show (EXPR))).)"
-        renderSnapshot (SnapshotResult "/work/demo" [] [stop] "" StopLimit)
+        renderSnapshot (SnapshotResult "/work/demo" [] [stop] [] "" StopLimit)
           @?= "Stop 1: breakpoint\n  Stack: none\n  Locals:\n    fit :: String = "
             <> fit
             <> "\n    body :: String = "
@@ -246,7 +256,7 @@ renderTests =
     endLine end = last (T.lines (renderSnapshot sample {resultStops = [], resultEnd = end}))
     breakpointLines statuses =
       take (length statuses) . drop 1 . T.lines $
-        renderSnapshot (SnapshotResult "/work/demo" statuses [] "" (RunEnded EndFinished))
+        renderSnapshot (SnapshotResult "/work/demo" statuses [] [] "" (RunEnded EndFinished))
 
 sample :: SnapshotResult
 sample =
@@ -299,6 +309,7 @@ sample =
             , stopProblems = [ClientFailure (NoReply "scopes" 30)]
             }
         ]
+    , resultConditionErrors = []
     , resultOutput = "start\napple: 6\n"
     , resultEnd = StopLimit
     }

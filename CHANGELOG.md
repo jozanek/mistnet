@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- When a breakpoint condition fails, mistnet now prints up to 5 distinct
+  errors once under `Breakpoint condition errors:`, with a count for any
+  more. The error comes in the next answer: at a stop, at the end of the
+  program, or after a stop timeout. This holds for `snapshot` and for a
+  session. Before, the breakpoint showed as `verified`, and mistnet gave no
+  reason why the program did not stop.
 - mistnet now cuts a value in `Locals` or `Expressions` after 2,000
   characters. The next line shows the full length and how to ask for a part
   with `take`, `drop` and `show`. Before, mistnet printed every value in
@@ -76,6 +82,10 @@
   the stop limit: the field `optionsStops` is now `snapshotStops`.
   `buildSnapshotRequest` and `SnapshotCommand` take a `SnapshotOptions`, and
   `buildRunRequest` takes a `RunOptions`.
+- For code that imports the library: `SnapshotResult` now has the field
+  `resultConditionErrors :: [Text]`. In `Mistnet.Session`, `Started`,
+  `Moved` and `EndedOnRequest` now carry `[Text]` for the condition errors
+  since the last answer. `Mistnet.Run` exports `newConditionErrors`.
 - For code that imports the library: `SessionBreakpoints` in
   `Mistnet.Mcp.Tool` now has the field `expressions :: Maybe [Text]`.
   `setSessionBreakpoints` in `Mistnet.Session` and `setRunBreakpoints` in

@@ -73,7 +73,7 @@ sessionTests =
           answerOf set
             @?= Just (BreakpointsSet [BreakpointStatus spec (Verified (Just (breakpointLine spec))) | spec <- specs])
           moves <- replicateM 4 (stepSession sessions ResumeContinue)
-          [frameLine frame | Reply _ (Moved (OutcomeStop _ Stop {stopFrames = frame : _}) _) <- moves] @?= [17, 17, 17, 9]
+          [frameLine frame | Reply _ (Moved (OutcomeStop _ Stop {stopFrames = frame : _}) _ _) <- moves] @?= [17, 17, 17, 9]
     , testCase "while the program runs, evaluation and breakpoints wait for a stop" $
         withSystemTempDirectory "mistnet-test" $ \tmp -> do
           let trace = tmp </> "trace.jsonl"
@@ -84,15 +84,15 @@ sessionTests =
               startSession
                 sessions
                 (defaultRequest root "app/Main.hs") {requestStopTimeout = 3, requestTraceFile = Just trace}
-            answerOf started @?= Just (Started [] (OutcomeRunning 3) "waiting\n")
+            answerOf started @?= Just (Started [] (OutcomeRunning 3) [] "waiting\n")
             evaluated <- evaluateInSession sessions ["1 + 1"]
             answerOf evaluated @?= Just ProgramRuns
             set <- setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 9] Nothing
             answerOf set @?= Just ProgramRuns
             stepped <- stepSession sessions ResumeContinue
-            answerOf stepped @?= Just (Moved (OutcomeRunning 3) "")
+            answerOf stepped @?= Just (Moved (OutcomeRunning 3) [] "")
             ended <- endSession sessions
-            answerOf ended @?= Just (EndedOnRequest "")
+            answerOf ended @?= Just (EndedOnRequest [] "")
             hdbs <- ownHdbs
             hdbs @?= []
             -- hdb does not answer disconnect while the program runs.
@@ -105,7 +105,7 @@ sessionTests =
         sessions <- newSessions 600
         flip finally (closeSessions sessions) $ do
           started <- startSession sessions (defaultRequest root "app/Main.hs") {requestStopTimeout = 3}
-          answerOf started @?= Just (Started [] (OutcomeRunning 3) "waiting\n")
+          answerOf started @?= Just (Started [] (OutcomeRunning 3) [] "waiting\n")
           -- The program runs in a child process of hdb. Without it, hdb ends
           -- the debug session.
           interpreters <- ownHdbs >>= fmap concat . mapM (childPids . read)
@@ -113,7 +113,7 @@ sessionTests =
           mapM_ (signalProcess sigKILL) interpreters
           stepped <- stepSession sessions ResumeContinue
           case answerOf stepped of
-            Just (Moved (OutcomeEnd (EndAborted message)) "") -> assertContains message "Aborted debugger thread:"
+            Just (Moved (OutcomeEnd (EndAborted message)) [] "") -> assertContains message "Aborted debugger thread:"
             other -> assertFailure ("expected that hdb ended the debug session, got " ++ show other)
           after <- stepSession sessions ResumeContinue
           after @?= NoSession ExitEnded
@@ -140,7 +140,7 @@ sessionTests =
           sessions <- newSessions 600
           started <- startSession sessions (defaultRequest root "app/Main.hs") {requestTraceFile = Just trace}
           case started of
-            Reply _ (Started [] (OutcomeEnd (EndLoadFailed _)) _) -> pure ()
+            Reply _ (Started [] (OutcomeEnd (EndLoadFailed _)) _ _) -> pure ()
             other -> assertFailure ("expected a failed load, got " ++ show other)
           after <- stepSession sessions ResumeContinue
           after @?= NoSession ExitEnded
@@ -156,7 +156,7 @@ sessionTests =
           sessions <- newSessions 600
           started <- startSession sessions (defaultRequest root "app/Main.hs") {requestTraceFile = Just trace}
           case started of
-            Reply _ (Started [] (OutcomeEnd EndFinished) _) -> pure ()
+            Reply _ (Started [] (OutcomeEnd EndFinished) _ _) -> pure ()
             other -> assertFailure ("expected the end of the program, got " ++ show other)
           -- The program finished, so hdb answers disconnect at once.
           sent <- sentDisconnect trace
@@ -315,7 +315,7 @@ counterArguments :: FilePath -> [Pair]
 counterArguments root = ["project" .= root, "breakpoints" .= ["app/Main.hs:17" :: Text]]
 
 assertStopped :: Reply -> IO ()
-assertStopped (Reply _ (Started _ (OutcomeStop 1 _) _)) = pure ()
+assertStopped (Reply _ (Started _ (OutcomeStop 1 _) _ _)) = pure ()
 assertStopped other = assertFailure ("expected the first stop, got " ++ show other)
 
 answerOf :: Reply -> Maybe Answer
