@@ -118,10 +118,11 @@ snapshotTests =
         let req =
               (defaultRequest root "app/Main.hs")
                 { requestBreakpoints = [breakpointAt "app/Main.hs" 23]
-                , requestExpressions = ["show xs"]
+                , requestExpressions = ["show xs", "xs == ([1] :: [Int])"]
                 }
         text <- renderSnapshot <$> runSnapshot (defaultSnapshot req)
         assertBool (T.unpack text) ("Cannot resolve unknown runtime type" `T.isInfixOf` text)
+        assertBool (T.unpack text) ("is an interactive-debugger skolem" `T.isInfixOf` text)
         assertBool (T.unpack text) $
           "\nNote: GHC does not know a type that an expression needs." `T.isInfixOf` text
     , golden "thunk-throws" "thunk" $ \r ->

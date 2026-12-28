@@ -2,12 +2,12 @@
 
 ## Unreleased
 
-- When an expression fails with `Cannot resolve unknown runtime type`,
-  mistnet now adds a note after the result. The note says to break in a
-  caller, or to give the type from the source with
-  `Unsafe.Coerce.unsafeCoerce`. This holds for `snapshot` and for a
-  session. Before, the result showed only GHC's message, which names
-  `:print` and `:force`.
+- mistnet now adds a note after an expression error with `Cannot resolve
+  unknown runtime type` or `is an interactive-debugger skolem`. The note says
+  to break in a caller, or to give the source type (not from `Locals`) with
+  `Unsafe.Coerce.unsafeCoerce`. This holds for `snapshot` and for a session.
+  Before, the result showed only GHC's message, which names `:print` and
+  `:force` for the first error.
 - The MCP tool `session_breakpoints` now takes an optional `expressions`
   argument. When you give `expressions`, it replaces the expressions that
   mistnet evaluates at each later stop. An empty list removes them. Without

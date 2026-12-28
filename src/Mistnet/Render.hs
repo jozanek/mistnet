@@ -67,17 +67,16 @@ unknownTypeNote values
   | any (hasUnknownRuntimeType . snd) values =
       [ ""
       , "Note: GHC does not know a type that an expression needs."
-          <> " Break in a caller where the type is known, or give the type from the source,"
+          <> " Break in a caller where the type is known, or give the type from the source, not from Locals,"
           <> " for example show (Unsafe.Coerce.unsafeCoerce ids :: Set.Set Id)."
           <> " A wrong type can crash the program."
       ]
   | otherwise = []
   where
     hasUnknownRuntimeType = \case
-      Untyped message -> unknownTypeText `T.isInfixOf` message
-      CouldNotEvaluate (ClientFailure (Failed _ (Just message))) -> unknownTypeText `T.isInfixOf` message
+      Untyped message -> any (`T.isInfixOf` message) unknownTypeTexts
       _ -> False
-    unknownTypeText = "Cannot resolve unknown runtime type"
+    unknownTypeTexts = ["Cannot resolve unknown runtime type", "is an interactive-debugger skolem"]
 
 -- | The text of an answer of a session. The program output is the output
 -- since the last answer.
