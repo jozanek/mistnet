@@ -91,6 +91,8 @@ data Answer
     -- values are what mistnet got.
     EvaluatedLast [(Text, Evaluation)] End Text
   | BreakpointsSet [BreakpointStatus]
+  | -- | Breakpoints replaced before the program started.
+    BreakpointsSetBeforeStart [BreakpointStatus]
   | -- | The call needs a stop, and the program has not started yet.
     ProgramNotStarted
   | -- | The call needs a stop, but the program runs.
@@ -113,9 +115,10 @@ closeSessions sessions = modifyMVar_ (sessionsLast sessions) $ \old -> do
   pure Nothing
 
 -- | Start a session: load the project, set the breakpoints, and run the
--- program to its first stop. An open session ends first. The request gives
--- the stop timeout for each wait, and the expressions to evaluate at each
--- stop.
+-- program to its first stop. When the request has breakpoints, hdb verifies
+-- none of them, and no stop at exceptions is set, the session waits before
+-- the program starts. An open session ends first. The request gives the
+-- stop timeout for each wait, and the expressions to evaluate at each stop.
 startSession :: Sessions -> RunRequest -> IO Reply
 startSession sessions req = do
   -- The new session becomes the last session before the wait for its first
@@ -144,8 +147,8 @@ exitOnException e
   | Just (_ :: SomeAsyncException) <- fromException e = ExitEnded
   | otherwise = ExitFailed (T.takeWhile (/= '\n') (T.pack (displayException e)))
 
--- | Let the program go on from the stop. If the program runs (after a stop
--- timeout), wait again.
+-- | Start the program (before the first start) or let it go on from the
+-- stop. If the program runs (after a stop timeout), wait again.
 stepSession :: Sessions -> Resume -> IO Reply
 stepSession sessions how = call sessions (Step how)
 
@@ -153,8 +156,8 @@ stepSession sessions how = call sessions (Step how)
 evaluateInSession :: Sessions -> [Text] -> IO Reply
 evaluateInSession sessions expressions = call sessions (Evaluate expressions)
 
--- | Replace all breakpoints at the stop. 'Just' also replaces the expressions
--- for later stops.
+-- | Replace all breakpoints at a stop or before the program starts. 'Just'
+-- also replaces the expressions for later stops.
 setSessionBreakpoints :: Sessions -> [BreakpointSpec] -> Maybe [Text] -> IO Reply
 setSessionBreakpoints sessions specs expressions = call sessions (Breakpoints specs expressions)
 
@@ -198,17 +201,17 @@ runSession connector idle req mailbox first = do
     -- Answer with what happened after a start or a step. Then wait for the
     -- next call, or end the session.
     answer run replyVar toAnswer outcome = case outcome of
-      OutcomeStop _ _ -> goOn
-      OutcomeNotStarted -> goOn
-      OutcomeRunning _ -> goOn
+      OutcomeStop _ _ -> goOn True
+      OutcomeNotStarted -> goOn False
+      OutcomeRunning _ -> goOn True
       OutcomeLastStop {} -> end
       OutcomeEnd _ -> end
       where
         end = endWith run replyVar (toAnswer outcome)
-        goOn = do
+        goOn started = do
           output <- newOutput run
           send run replyVar (toAnswer outcome output)
-          loop run
+          loop run started
 
     -- End the session. Its last answer has the output since the last
     -- answer.
@@ -218,9 +221,9 @@ runSession connector idle req mailbox first = do
 
     send run replyVar = atomically . putTMVar replyVar . Reply (runRoot run)
 
-    -- Wait for the next call. Without a stop, only a step and the end of
-    -- the session work.
-    loop run =
+    -- Wait for the next call. Before the program starts, breakpoint changes
+    -- also work. While the program runs, only a step and the end work.
+    loop run started =
       timeout (idle * 1000000) (atomically (takeTMVar mailbox)) >>= \case
         Nothing -> finishRun run >> pure (ExitIdle idle, Nothing)
         Just (command, replyVar) -> case command of
@@ -228,12 +231,14 @@ runSession connector idle req mailbox first = do
           Step how -> stepRun run how >>= answer run replyVar Moved
           Evaluate expressions ->
             evaluateInRun run expressions >>= \case
-              EvaluatedAtStop values Nothing -> send run replyVar (Evaluated values) >> loop run
+              EvaluatedAtStop values Nothing -> send run replyVar (Evaluated values) >> loop run started
               EvaluatedAtStop values (Just end) -> endWith run replyVar (EvaluatedLast values end)
-              EvaluateNotStarted -> send run replyVar ProgramNotStarted >> loop run
-              EvaluateRunning -> send run replyVar ProgramRuns >> loop run
+              EvaluateNotStarted -> send run replyVar ProgramNotStarted >> loop run started
+              EvaluateRunning -> send run replyVar ProgramRuns >> loop run started
           Breakpoints specs expressions ->
             setRunBreakpoints run specs expressions >>= \case
-              Just (Right statuses) -> send run replyVar (BreakpointsSet statuses) >> loop run
+              Just (Right statuses) ->
+                send run replyVar ((if started then BreakpointsSet else BreakpointsSetBeforeStart) statuses)
+                  >> loop run started
               Just (Left end) -> endWith run replyVar (Moved (OutcomeEnd end))
-              Nothing -> send run replyVar ProgramRuns >> loop run
+              Nothing -> send run replyVar ProgramRuns >> loop run started

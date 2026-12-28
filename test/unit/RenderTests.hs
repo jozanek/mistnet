@@ -96,11 +96,20 @@ renderTests =
           @?= "The program runs, so there is no stop. Step to wait for a stop, or end the session.\n"
     , testCase "the answers of a session before the program starts" $ do
         let status = BreakpointStatus (breakpointAt "app/Main.hs" 13) (CannotStop Nothing)
+            verified = BreakpointStatus (breakpointAt "app/Main.hs" 17) (Verified (Just 17))
+            notStartedWarning =
+              "\nThe program has not started. Without a verified breakpoint, a step can run it to the end.\n"
         session (Started [status] OutcomeNotStarted "")
           @?= "Breakpoints:\n  app/Main.hs:13  not verified: hdb cannot stop at this line\n\n\
               \hdb verified no breakpoint, so mistnet did not start the program.\
               \ The session is open.\
               \ Set breakpoints and step to start the program, or end the session.\n"
+        session (BreakpointsSetBeforeStart [status])
+          @?= "Breakpoints:\n  app/Main.hs:13  not verified: hdb cannot stop at this line\n" <> notStartedWarning
+        session (BreakpointsSetBeforeStart []) @?= "Breakpoints: none\n" <> notStartedWarning
+        session (BreakpointsSetBeforeStart [verified]) @?= "Breakpoints:\n  app/Main.hs:17  verified\n"
+        session (BreakpointsSet [status])
+          @?= "Breakpoints:\n  app/Main.hs:13  not verified: hdb cannot stop at this line\n"
         session ProgramNotStarted
           @?= "The program has not started, so there is no stop.\
               \ Set breakpoints and step to start the program, or end the session.\n"

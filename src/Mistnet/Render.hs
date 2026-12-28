@@ -101,8 +101,12 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
         ++ newOutputSection output
         ++ overLines end
         ++ unknownTypeNote values
-    answerLines (BreakpointsSet []) = ["Breakpoints: none"]
-    answerLines (BreakpointsSet statuses) = "Breakpoints:" : map breakpointStatusLine statuses
+    answerLines (BreakpointsSet statuses) = breakpointReplyLines statuses
+    answerLines (BreakpointsSetBeforeStart statuses) =
+      breakpointReplyLines statuses
+        ++ if any statusVerified statuses
+          then []
+          else ["", "The program has not started. Without a verified breakpoint, a step can run it to the end."]
     answerLines ProgramNotStarted =
       [ "The program has not started, so there is no stop."
           <> " Set breakpoints and step to start the program, or end the session."
@@ -111,6 +115,9 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
       ["The program runs, so there is no stop. Step to wait for a stop, or end the session."]
     answerLines (EndedOnRequest output) =
       newOutputSection output ++ ["End: mistnet ended the session. The program did not finish."]
+
+    breakpointReplyLines [] = ["Breakpoints: none"]
+    breakpointReplyLines statuses = "Breakpoints:" : map breakpointStatusLine statuses
 
     stopNotes outcome = firstStopNote outcome ++ stopUnknownTypeNote outcome
 

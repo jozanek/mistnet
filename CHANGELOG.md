@@ -74,9 +74,9 @@
   `buildRunRequest` takes a `RunOptions`.
 - For code that imports the library: `Outcome` has the new constructor
   `OutcomeNotStarted`, and `Answer` in `Mistnet.Session` has
-  `ProgramNotStarted`. `evaluateInRun` in `Mistnet.Run` now gives an
-  `EvaluateOutcome` (`EvaluatedAtStop`, `EvaluateNotStarted` or
-  `EvaluateRunning`).
+  `BreakpointsSetBeforeStart` and `ProgramNotStarted`. `evaluateInRun` in
+  `Mistnet.Run` now gives an `EvaluateOutcome` (`EvaluatedAtStop`,
+  `EvaluateNotStarted` or `EvaluateRunning`).
 - For code that imports the library: `SessionBreakpoints` in
   `Mistnet.Mcp.Tool` now has the field `expressions :: Maybe [Text]`.
   `setSessionBreakpoints` in `Mistnet.Session` and `setRunBreakpoints` in

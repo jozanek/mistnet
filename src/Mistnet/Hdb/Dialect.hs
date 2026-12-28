@@ -6,7 +6,7 @@
 -- rules of a run, and it asks this module in mistnet's own words. The
 -- breakpoints have their own rules, in "Mistnet.Breakpoints".
 --
--- Three rules are for the caller:
+-- Four rules are for the caller:
 --
 -- * hdb answers 'goOn', 'lookAt' and 'evaluateAt' only at a stop.
 -- * A 'StopPoint' is good only until the program goes on.
