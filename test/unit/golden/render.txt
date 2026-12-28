@@ -17,6 +17,10 @@ Stop 1: breakpoint
         error, called at app/Main.hs:4:23 in main:Main
     y: <interactive>:1:1: error: [GHC-88464]
           Variable not in scope: y
+    show ids: <interactive>:1:1: error: [GHC-39999]
+          * No instance for `Show (t Id)' arising from a use of `show'
+            Cannot resolve unknown runtime type `t'
+            Use :print or :force to determine these types
     z: mistnet could not evaluate it: hdb did not answer the evaluate request within 30 s. hdb may still evaluate this expression, or one before it. Later requests wait for it. If it does not finish, start again without it. In a session, evaluate again to wait. A step or breakpoint change without an answer ends the session.
 
 Stop 2: exception
@@ -34,3 +38,5 @@ Program output:
 End: mistnet ended the session after 2 stops. The program did not finish.
 
 Note: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it.
+
+Note: GHC does not know a type that an expression needs. Break in a caller where the type is known, or give the type from the source, for example show (Unsafe.Coerce.unsafeCoerce ids :: Set.Set Id). A wrong type can crash the program.

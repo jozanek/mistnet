@@ -8,6 +8,7 @@ module SnapshotTests (snapshotTests) where
 
 import Control.Monad (unless)
 import Data.ByteString.Lazy qualified as BL
+import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Mistnet.Render (renderSnapshot)
 import Mistnet.Run.Types
@@ -22,7 +23,7 @@ import System.Directory
 import System.FilePath ((</>))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.Golden (goldenVsString)
-import Test.Tasty.HUnit (testCase, (@?=))
+import Test.Tasty.HUnit (assertBool, testCase, (@?=))
 
 snapshotTests :: TestTree
 snapshotTests =
@@ -112,6 +113,17 @@ snapshotTests =
         map statusAnswer (resultBreakpoints result)
           @?= [Replaced line12, Replaced line12, Verified (Just 10), Verified (Just 15), Verified (Just 15)]
         [frameLine frame | Stop {stopFrames = frame : _} <- resultStops result] @?= [10, 15, 15]
+    , testCase "an expression that fails with an unknown runtime type gets a note" $ do
+        root <- makeAbsolute ("test/integration/programs" </> "places")
+        let req =
+              (defaultRequest root "app/Main.hs")
+                { requestBreakpoints = [breakpointAt "app/Main.hs" 23]
+                , requestExpressions = ["show xs"]
+                }
+        text <- renderSnapshot <$> runSnapshot (defaultSnapshot req)
+        assertBool (T.unpack text) ("Cannot resolve unknown runtime type" `T.isInfixOf` text)
+        assertBool (T.unpack text) $
+          "\nNote: GHC does not know a type that an expression needs." `T.isInfixOf` text
     , golden "thunk-throws" "thunk" $ \r ->
         r {requestBreakpoints = [breakpointAt "app/Main.hs" 7], requestExpressions = ["x", "1 + 1"]}
     , golden "crash-uncaught-stop" "crash" $ \r ->

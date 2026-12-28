@@ -16,4 +16,8 @@ chain n = step n
   >>= step
 
 step :: Int -> Maybe Int
-step n = Just (n + 1)
+step n = Just (n + 1 + emptyCount ([] :: [Int]))
+
+{-# NOINLINE emptyCount #-}
+emptyCount :: [a] -> Int
+emptyCount xs = length xs

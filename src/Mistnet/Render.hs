@@ -25,12 +25,13 @@ renderSnapshot :: SnapshotResult -> Text
 renderSnapshot result =
   relative (resultProjectRoot result) (T.unlines (breakpointLines ++ stopLines ++ outputLines ++ endLines ++ noteLines))
   where
+    stops = resultStops result
     breakpointLines = breakpointSection (resultBreakpoints result)
-    stopLines = concat (zipWith renderStop [1 :: Int ..] (resultStops result))
+    stopLines = concat (zipWith renderStop [1 :: Int ..] stops)
     outputLines =
-      programOutputSection (null (resultStops result) && snapshotFailed (resultEnd result)) (resultOutput result)
-    endLines = snapshotEndLines (length (resultStops result)) (resultEnd result)
-    noteLines = unevaluatedNote (resultStops result)
+      programOutputSection (null stops && snapshotFailed (resultEnd result)) (resultOutput result)
+    endLines = snapshotEndLines (length stops) (resultEnd result)
+    noteLines = unevaluatedNote stops ++ unknownTypeNote (concatMap stopValues stops)
 
 -- | Paths inside the project folder become relative to it.
 relative :: FilePath -> Text -> Text
@@ -61,6 +62,23 @@ unevaluatedNote stops
   where
     hasUnevaluated stop = any (isNothing . localValue) (stopLocals stop)
 
+unknownTypeNote :: [(Text, Evaluation)] -> [Text]
+unknownTypeNote values
+  | any (hasUnknownRuntimeType . snd) values =
+      [ ""
+      , "Note: GHC does not know a type that an expression needs."
+          <> " Break in a caller where the type is known, or give the type from the source,"
+          <> " for example show (Unsafe.Coerce.unsafeCoerce ids :: Set.Set Id)."
+          <> " A wrong type can crash the program."
+      ]
+  | otherwise = []
+  where
+    hasUnknownRuntimeType = \case
+      Untyped message -> unknownTypeText `T.isInfixOf` message
+      CouldNotEvaluate (ClientFailure (Failed _ (Just message))) -> unknownTypeText `T.isInfixOf` message
+      _ -> False
+    unknownTypeText = "Cannot resolve unknown runtime type"
+
 -- | The text of an answer of a session. The program output is the output
 -- since the last answer.
 renderSessionReply :: Reply -> Text
@@ -73,13 +91,17 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
   where
     -- The note about _ comes only in the first answer, not after each stop.
     answerLines (Started statuses outcome output) =
-      breakpointSection statuses ++ outcomeLines outcome (startOutput outcome output) ++ note outcome
+      breakpointSection statuses ++ outcomeLines outcome (startOutput outcome output) ++ startNotes outcome
     answerLines (StartFailed exit) = [failedLine (startFailure exit), "The session is over."]
-    answerLines (Moved outcome output) = outcomeLines outcome (newOutputSection output)
-    answerLines (Evaluated values) = valueLines values
+    answerLines (Moved outcome output) =
+      outcomeLines outcome (newOutputSection output) ++ stopUnknownTypeNote outcome
+    answerLines (Evaluated values) = valueLines values ++ unknownTypeNote values
     answerLines (EvaluatedLast values end output) =
       -- Without values, hdb was gone before the evaluation.
-      (if null values then [] else valueLines values) ++ newOutputSection output ++ overLines end
+      (if null values then [] else valueLines values)
+        ++ newOutputSection output
+        ++ overLines end
+        ++ unknownTypeNote values
     answerLines (BreakpointsSet []) = ["Breakpoints: none"]
     answerLines (BreakpointsSet statuses) = "Breakpoints:" : map breakpointStatusLine statuses
     answerLines ProgramRuns =
@@ -87,9 +109,12 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
     answerLines (EndedOnRequest output) =
       newOutputSection output ++ ["End: mistnet ended the session. The program did not finish."]
 
-    note (OutcomeStop _ stop) = unevaluatedNote [stop]
-    note (OutcomeLastStop _ stop _) = unevaluatedNote [stop]
-    note _ = []
+    startNotes outcome = unevaluatedNote (outcomeStop outcome) ++ stopUnknownTypeNote outcome
+    stopUnknownTypeNote = unknownTypeNote . concatMap stopValues . outcomeStop
+
+    outcomeStop (OutcomeStop _ stop) = [stop]
+    outcomeStop (OutcomeLastStop _ stop _) = [stop]
+    outcomeStop _ = []
 
     outcomeLines (OutcomeStop n stop) output =
       renderStop n stop ++ output ++ ["The session is open, and the program is stopped."]
