@@ -140,6 +140,20 @@ snapshotTests =
         assertBool (T.unpack text) ("Variable not in scope: nope" `T.isInfixOf` text)
         length (T.breakOnAll "\"expression resultType is != Bool\"" text) @?= 1
         length (T.breakOnAll "HasCallStack backtrace:" text) @?= 1
+    , testCase "a very long value is cut after 2,000 characters, and the hint continues where the cut ended" $ do
+        root <- makeAbsolute ("test/integration/programs" </> "counter")
+        let expr = "unlines (map show [1000 .. 1999 :: Int])"
+            nextPart = "take 500 (drop 2000 (show (" <> expr <> ")))"
+            req =
+              (defaultRequest root "app/Main.hs")
+                { requestBreakpoints = [breakpointAt "app/Main.hs" 17]
+                , requestExpressions = [expr, nextPart]
+                }
+        text <- renderSnapshot <$> runSnapshot (defaultSnapshot req)
+        assertBool (T.unpack text) $
+          "1332\\n1\n      (cut: 2,000 of 6,002 characters. Ask for a part, for example take 500 (drop 2000 (show (EXPR))).)"
+            `T.isInfixOf` text
+        assertBool (T.unpack text) ("= \"333\\\\n1334" `T.isInfixOf` text)
     , golden "thunk-throws" "thunk" $ \r ->
         r {requestBreakpoints = [breakpointAt "app/Main.hs" 7], requestExpressions = ["x", "1 + 1"]}
     , golden "crash-uncaught-stop" "crash" $ \r ->

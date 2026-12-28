@@ -8,6 +8,16 @@
   program, or after a stop timeout. This holds for `snapshot` and for a
   session. Before, the breakpoint showed as `verified`, and mistnet gave no
   reason why the program did not stop.
+- mistnet now cuts a value in `Locals` or `Expressions` after 2,000
+  characters. The next line shows the full length and how to ask for a part
+  with `take`, `drop` and `show`. Before, mistnet printed every value in
+  full.
+- The README, the skill file, and the `snapshot` and `session_evaluate`
+  descriptions now warn that `Locals` can show a wrong type for a type
+  variable or a `newtype`, and `show` then gives a wrong value with no
+  error. They tell the reader to check `Locals` against the signature, or
+  against the call when the signature has a type variable. One cause is a
+  GHC bug (GHC issue #28198).
 - mistnet now adds a note after an expression error with `Cannot resolve
   unknown runtime type` or `is an interactive-debugger skolem`. The note says
   to break in a caller, or to give the source type (not from `Locals`) with
