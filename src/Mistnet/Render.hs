@@ -218,7 +218,7 @@ frameText frame =
 -- | A value that the program has not evaluated yet shows as @_@.
 localText :: Local -> [Text]
 localText local =
-  textLines (localName local <> maybe "" (" :: " <>) (localType local) <> " = " <> fromMaybe "_" (localValue local))
+  textLines (localName local <> maybe "" (" :: " <>) (localType local) <> " = " <> maybe "_" cutValue (localValue local))
 
 -- | hdb answers one request after the other, and it cannot cancel an
 -- evaluation. So an @evaluate@ request without a reply in time blocks later
@@ -237,10 +237,30 @@ valueText (expression, evaluation) =
         )
     CouldNotEvaluate failure -> couldNotEvaluate (failureText failure)
     Threw exception -> expression <> ": the evaluation threw an exception: " <> exception
-    Typed value valueType -> expression <> " :: " <> valueType <> " = " <> value
+    Typed value valueType -> expression <> " :: " <> valueType <> " = " <> cutValue value
     Untyped value -> expression <> ": " <> value
   where
     couldNotEvaluate problem = expression <> ": mistnet could not evaluate it: " <> problem
+
+-- | Cut a long value so that one value does not hide the rest of the stop.
+cutValue :: Text -> Text
+cutValue value
+  | total <= maxValueChars = value
+  | otherwise =
+      T.take maxValueChars value
+        <> "\n(cut: "
+        <> thousands maxValueChars
+        <> " of "
+        <> thousands total
+        <> " characters. Ask for a part, for example take 500 (drop "
+        <> tshow maxValueChars
+        <> " (EXPR)).)"
+  where
+    maxValueChars = 2000
+    total = T.length value
+
+thousands :: Int -> Text
+thousands = T.reverse . T.intercalate "," . T.chunksOf 3 . T.reverse . tshow
 
 -- | The end of a snapshot. The number counts its stops.
 snapshotEndLines :: Int -> SnapshotEnd -> [Text]

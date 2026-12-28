@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- mistnet now cuts a value in `Locals` or `Expressions` after 2,000
+  characters. The next line shows the full length and how to ask for a part
+  with `take` and `drop`. Before, mistnet printed every value in full.
 - mistnet now adds a note after an expression error with `Cannot resolve
   unknown runtime type` or `is an interactive-debugger skolem`. The note says
   to break in a caller, or to give the source type (not from `Locals`) with

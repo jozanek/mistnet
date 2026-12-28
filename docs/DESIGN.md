@@ -363,6 +363,10 @@ and give the same error messages. A breakpoint is text in both:
   does not expand the value (see "No expansion of lazy variables"). The
   skill file and the MCP tool description tell the agent to evaluate
   `show EXPR`.
+- **Long values.** `Mistnet.Render` cuts a value in `Locals` or
+  `Expressions` after 2,000 characters. One large `String` or `show` result
+  then cannot hide the rest of the stop. The next line gives the full
+  length and shows `take` and `drop` to read another part.
 
 ## The text
 

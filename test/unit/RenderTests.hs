@@ -180,6 +180,52 @@ renderTests =
               \  msg :: String = \"Cannot resolve unknown runtime type\"\n\
               \  boom: the evaluation threw an exception: is an interactive-debugger skolem\n\
               \  y: <interactive>:1:1: error: Variable not in scope: y\n"
+    , testCase "a value longer than 2,000 characters is cut in Locals and Expressions" $ do
+        let fit = T.replicate 2000 "a"
+            long = T.replicate 43896 "b"
+            kept = T.replicate 2000 "b"
+            cutLine =
+              "(cut: 2,000 of 43,896 characters. Ask for a part, for example take 500 (drop 2000 (EXPR)).)"
+        session (Evaluated [("fit", Typed fit "String"), ("long", Typed long "String")])
+          @?= "Expressions:\n  fit :: String = "
+            <> fit
+            <> "\n  long :: String = "
+            <> kept
+            <> "\n    "
+            <> cutLine
+            <> "\n"
+        let stop =
+              Stop
+                { stopReason = "breakpoint"
+                , stopException = Nothing
+                , stopFrames = []
+                , stopLocals = [Local "fit" (Just "String") (Just fit), Local "body" (Just "String") (Just long)]
+                , stopValues = [("show xs", Typed (T.replicate 2001 "c") "String")]
+                , stopProblems = []
+                }
+            cut2001 =
+              "(cut: 2,000 of 2,001 characters. Ask for a part, for example take 500 (drop 2000 (EXPR)).)"
+        renderSnapshot (SnapshotResult "/work/demo" [] [stop] "" StopLimit)
+          @?= "Stop 1: breakpoint\n  Stack: none\n  Locals:\n    fit :: String = "
+            <> fit
+            <> "\n    body :: String = "
+            <> kept
+            <> "\n      "
+            <> cutLine
+            <> "\n  Expressions:\n    show xs :: String = "
+            <> T.replicate 2000 "c"
+            <> "\n      "
+            <> cut2001
+            <> "\n\nProgram output: none\n\n\
+               \End: mistnet ended the session after 1 stop. The program did not finish.\n"
+        -- Compiler errors and thrown exceptions are not values, so they stay in full.
+        let longError = T.replicate 2100 "e"
+        session (Evaluated [("bad", Untyped longError), ("boom", Threw longError)])
+          @?= "Expressions:\n  bad: "
+            <> longError
+            <> "\n  boom: the evaluation threw an exception: "
+            <> longError
+            <> "\n"
     , testCase "a session without breakpoints says so" $
         session (BreakpointsSet []) @?= "Breakpoints: none\n"
     , testCase "a call without an open session says how the last session ended" $ do
