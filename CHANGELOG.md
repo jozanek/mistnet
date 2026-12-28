@@ -8,6 +8,10 @@
   the breakpoints, and `session_step` to start the program. Before, mistnet
   ran the program to the end and closed the session. `snapshot` still runs
   the program.
+- mistnet now cuts a value in `Locals` or `Expressions` after 2,000
+  characters. The next line shows the full length and how to ask for a part
+  with `take`, `drop` and `show`. Before, mistnet printed every value in
+  full.
 - The README, the skill file, and the `snapshot` and `session_evaluate`
   descriptions now warn that `Locals` can show a wrong type for a type
   variable or a `newtype`, and `show` then gives a wrong value with no

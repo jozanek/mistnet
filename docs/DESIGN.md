@@ -373,6 +373,15 @@ and give the same error messages. A breakpoint is text in both:
   does not expand the value (see "No expansion of lazy variables"). The
   skill file and the MCP tool description tell the agent to evaluate
   `show EXPR`.
+- **Long values.** `Mistnet.Render` cuts a value in `Locals` or
+  `Expressions` after 2,000 characters. One large `String` or `show` result
+  then cannot hide the rest of the stop. The next line gives the full
+  length and shows `take`, `drop` and `show` to read another part. hdb
+  prints a `String` and a `Text` with `show`, so the cut counts quotes and
+  escapes. With `show` in the hint, `drop` counts the same text. Compiler
+  errors and thrown exceptions stay in full. A compiler error tells the
+  reader how to correct the expression. The hint cannot work on an
+  expression that throws, and the backtrace is at the end of the text.
 
 ## The text
 
