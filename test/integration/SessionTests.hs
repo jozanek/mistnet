@@ -249,6 +249,44 @@ sessionTests =
           assertContains finished "End: the program finished."
           running <- stillRunning 50 processes
           running @?= []
+    , testCase "a session with no verified breakpoint keeps the load until session_step starts the program" $ do
+        root <- makeAbsolute "test/integration/programs/counter"
+        withAgent ["mcp"] $ \agent (input, output) -> do
+          let server = Server input output
+          handshake server
+          -- Line 13 is empty, so hdb verifies no breakpoint and mistnet does
+          -- not start the program yet.
+          started <-
+            callTool
+              server
+              2
+              "session_start"
+              [ "project" .= root
+              , "breakpoints" .= (["app/Main.hs:13"] :: [Text])
+              , "expressions" .= (["itemName item"] :: [Text])
+              ]
+          started
+            @?= "Breakpoints:\n  app/Main.hs:13  not verified: hdb cannot stop at this line\n\n\
+                \hdb verified no breakpoint, so mistnet did not start the program.\
+                \ The session is open.\
+                \ Set breakpoints and step to start the program, or end the session.\n"
+          evaluated <- callTool server 3 "session_evaluate" ["expressions" .= (["1 + 1"] :: [Text])]
+          evaluated
+            @?= "The program has not started, so there is no stop.\
+                \ Set breakpoints and step to start the program, or end the session.\n"
+          set <- callTool server 4 "session_breakpoints" ["breakpoints" .= (["app/Main.hs:17"] :: [Text])]
+          set @?= "Breakpoints:\n  app/Main.hs:17  verified\n"
+          firstStop <- callTool server 5 "session_step" ["action" .= ("continue" :: Text)]
+          assertContains firstStop "Stop 1: breakpoint"
+          assertContains firstStop "itemName item :: String = \"apple\""
+          assertContains firstStop "New program output:\n  start\n"
+          assertContains firstStop "Note: _ is a value that the program has not evaluated yet."
+          pid <- agentPid agent
+          processes <- descendants pid
+          ended <- callTool server 6 "session_end" []
+          ended @?= "End: mistnet ended the session. The program did not finish.\n"
+          running <- stillRunning 50 processes
+          running @?= []
     , testCase "the end of stdin ends the session and stops hdb" $ do
         root <- makeAbsolute "test/integration/programs/counter"
         withAgent ["mcp"] $ \agent (input, output) -> do

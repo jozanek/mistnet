@@ -94,6 +94,25 @@ renderTests =
         session (Moved (OutcomeRunning 60) "") @?= stillRuns
         session ProgramRuns
           @?= "The program runs, so there is no stop. Step to wait for a stop, or end the session.\n"
+    , testCase "the answers of a session before the program starts" $ do
+        let status = BreakpointStatus (breakpointAt "app/Main.hs" 13) (CannotStop Nothing)
+        session (Started [status] OutcomeNotStarted "")
+          @?= "Breakpoints:\n  app/Main.hs:13  not verified: hdb cannot stop at this line\n\n\
+              \hdb verified no breakpoint, so mistnet did not start the program.\
+              \ The session is open.\
+              \ Set breakpoints and step to start the program, or end the session.\n"
+        session ProgramNotStarted
+          @?= "The program has not started, so there is no stop.\
+              \ Set breakpoints and step to start the program, or end the session.\n"
+        let lazyStop = Stop "breakpoint" Nothing [] [Local "x" (Just "Int") Nothing] [] []
+        -- When the first stop comes on a step, it gets the note about _. Later stops do not.
+        session (Moved (OutcomeStop 1 lazyStop) "")
+          @?= "Stop 1: breakpoint\n  Stack: none\n  Locals:\n    x :: Int = _\n\n\
+              \The session is open, and the program is stopped.\n\n\
+              \Note: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it.\n"
+        session (Moved (OutcomeStop 2 lazyStop) "")
+          @?= "Stop 2: breakpoint\n  Stack: none\n  Locals:\n    x :: Int = _\n\n\
+              \The session is open, and the program is stopped.\n"
     , testCase "the answers that end a session" $ do
         session (Moved (OutcomeEnd EndFinished) "done\n")
           @?= "New program output:\n  done\n\nEnd: the program finished.\nThe session is over.\n"

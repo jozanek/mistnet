@@ -91,6 +91,8 @@ data Answer
     -- values are what mistnet got.
     EvaluatedLast [(Text, Evaluation)] End Text
   | BreakpointsSet [BreakpointStatus]
+  | -- | The call needs a stop, and the program has not started yet.
+    ProgramNotStarted
   | -- | The call needs a stop, but the program runs.
     ProgramRuns
   | EndedOnRequest Text
@@ -197,6 +199,7 @@ runSession connector idle req mailbox first = do
     -- next call, or end the session.
     answer run replyVar toAnswer outcome = case outcome of
       OutcomeStop _ _ -> goOn
+      OutcomeNotStarted -> goOn
       OutcomeRunning _ -> goOn
       OutcomeLastStop {} -> end
       OutcomeEnd _ -> end
@@ -225,9 +228,10 @@ runSession connector idle req mailbox first = do
           Step how -> stepRun run how >>= answer run replyVar Moved
           Evaluate expressions ->
             evaluateInRun run expressions >>= \case
-              Just (values, Nothing) -> send run replyVar (Evaluated values) >> loop run
-              Just (values, Just end) -> endWith run replyVar (EvaluatedLast values end)
-              Nothing -> send run replyVar ProgramRuns >> loop run
+              EvaluatedAtStop values Nothing -> send run replyVar (Evaluated values) >> loop run
+              EvaluatedAtStop values (Just end) -> endWith run replyVar (EvaluatedLast values end)
+              EvaluateNotStarted -> send run replyVar ProgramNotStarted >> loop run
+              EvaluateRunning -> send run replyVar ProgramRuns >> loop run
           Breakpoints specs expressions ->
             setRunBreakpoints run specs expressions >>= \case
               Just (Right statuses) -> send run replyVar (BreakpointsSet statuses) >> loop run

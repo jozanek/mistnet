@@ -88,12 +88,12 @@ renderSessionReply (NoSession exit) =
     ExitFailed problem -> "The last session failed: " <> problem <> ". Start a new session.\n"
 renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines answer))
   where
-    -- The note about _ comes only in the first answer, not after each stop.
+    -- The note about _ comes only at the first stop, not after each stop.
     answerLines (Started statuses outcome output) =
-      breakpointSection statuses ++ outcomeLines outcome (startOutput outcome output) ++ startNotes outcome
+      breakpointSection statuses ++ outcomeLines outcome (startOutput outcome output) ++ stopNotes outcome
     answerLines (StartFailed exit) = [failedLine (startFailure exit), "The session is over."]
     answerLines (Moved outcome output) =
-      outcomeLines outcome (newOutputSection output) ++ stopUnknownTypeNote outcome
+      outcomeLines outcome (newOutputSection output) ++ stopNotes outcome
     answerLines (Evaluated values) = valueLines values ++ unknownTypeNote values
     answerLines (EvaluatedLast values end output) =
       -- Without values, hdb was gone before the evaluation.
@@ -103,12 +103,21 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
         ++ unknownTypeNote values
     answerLines (BreakpointsSet []) = ["Breakpoints: none"]
     answerLines (BreakpointsSet statuses) = "Breakpoints:" : map breakpointStatusLine statuses
+    answerLines ProgramNotStarted =
+      [ "The program has not started, so there is no stop."
+          <> " Set breakpoints and step to start the program, or end the session."
+      ]
     answerLines ProgramRuns =
       ["The program runs, so there is no stop. Step to wait for a stop, or end the session."]
     answerLines (EndedOnRequest output) =
       newOutputSection output ++ ["End: mistnet ended the session. The program did not finish."]
 
-    startNotes outcome = unevaluatedNote (outcomeStop outcome) ++ stopUnknownTypeNote outcome
+    stopNotes outcome = firstStopNote outcome ++ stopUnknownTypeNote outcome
+
+    firstStopNote (OutcomeStop 1 stop) = unevaluatedNote [stop]
+    firstStopNote (OutcomeLastStop 1 stop _) = unevaluatedNote [stop]
+    firstStopNote _ = []
+
     stopUnknownTypeNote = unknownTypeNote . concatMap stopValues . outcomeStop
 
     outcomeStop (OutcomeStop _ stop) = [stop]
@@ -118,6 +127,12 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
     outcomeLines (OutcomeStop n stop) output =
       renderStop n stop ++ output ++ ["The session is open, and the program is stopped."]
     outcomeLines (OutcomeLastStop n stop end) output = renderStop n stop ++ output ++ overLines end
+    outcomeLines OutcomeNotStarted output =
+      output
+        ++ [ "hdb verified no breakpoint, so mistnet did not start the program."
+               <> " The session is open."
+               <> " Set breakpoints and step to start the program, or end the session."
+           ]
     outcomeLines (OutcomeRunning seconds) output =
       output
         ++ [ "The program did not stop or finish within "
@@ -131,7 +146,9 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
 
     overLines end = renderEnd end ++ ["The session is over."]
 
-    -- The first answer shows the output as a snapshot does.
+    -- The first answer shows the output as a snapshot does. When mistnet did
+    -- not start the program, do not say "none" about its output.
+    startOutput OutcomeNotStarted = programOutputSection True
     startOutput (OutcomeEnd end) = programOutputSection (runFailed end)
     startOutput _ = programOutputSection False
 

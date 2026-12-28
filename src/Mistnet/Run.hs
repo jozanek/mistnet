@@ -6,12 +6,14 @@
 -- session ("Mistnet.Session") both use it, so the rules of a run are in
 -- one place:
 --
--- * Let the program go on, evaluate and change the breakpoints only at a
---   stop.
--- * A stop needs hdb: when the connection closes at a stop, or hdb ends the
---   debug session there, the run is over. 'phaseOf' looks for this.
+-- * Start or resume the program in every live phase; change the breakpoints
+--   before the program starts and at a stop; evaluate only at a stop.
+-- * Before the start and at a stop, the run needs hdb: when the connection
+--   closes or hdb ends the debug session there, the run is over. 'phaseOf'
+--   looks for this.
 -- * A run that started ends in one place, 'endRun', also when the program
---   ended.
+--   ended. A run that failed after the load and before the start ends in
+--   'failBeforeStart', without @disconnect@.
 -- * Send no @disconnect@ while the program runs, or when it did not start.
 --   'finishRun' says why.
 --
@@ -75,9 +77,12 @@ data Live = Live
 
 -- | Where the program is. Each phase holds the client, when there is one.
 data Phase
-  = -- | The program did not start: mistnet found no hdb, could not connect
-    -- to it ('Nothing'), or the set-up failed.
+  = -- | The program did not start, and the run is over: mistnet found no hdb,
+    -- could not connect to it ('Nothing'), or a request before the start
+    -- failed.
     NotStarted (Maybe Client) End
+  | -- | The project is loaded, and the program has not started yet.
+    BeforeStart Live
   | -- | The program stopped at this point.
     AtStop Live StopPoint
   | -- | No stop and no end within the stop timeout: the program runs.
@@ -110,10 +115,12 @@ hdbConnector req action = stopOnSignal $ do
           action (Right (hdbPort p, hdbRunning p))
 
 -- | Start a run: connect to the server of the connector, load the project,
--- set the breakpoints, and wait for the first stop. Then call the action
--- with the run, the state of each breakpoint, and the outcome of the wait.
--- When the start fails, the outcome is 'OutcomeEnd'. When the action
--- returns, the connection closes, and then the connector cleans up.
+-- and set the breakpoints. When the request has breakpoints, hdb verifies
+-- none of them, and no stop at exceptions is set, keep the run before
+-- 'startProgram' ('OutcomeNotStarted'); otherwise start the program and wait
+-- for the first stop. When the start fails, the outcome is 'OutcomeEnd'.
+-- When the action returns, the connection closes, and then the connector
+-- cleans up.
 withRun :: Connector -> RunRequest -> (Run -> [BreakpointStatus] -> Outcome -> IO a) -> IO a
 withRun connect given action = do
   -- hdb names each module by a path that starts with its real current
@@ -136,19 +143,42 @@ withRun connect given action = do
             Left end -> notStarted (Just client) end
             Right (breakpoints, statuses) -> do
               let live = Live client breakpoints
-              run <- newRun req (Running live)
-              outcome <- waitForStop client (requestStopTimeout req) >>= settle run live
+              run <- newRun req (BeforeStart live)
+              outcome <-
+                if holdBeforeStart req statuses
+                  then pure OutcomeNotStarted
+                  else beginRun run live
               action run statuses outcome
+
+-- | Keep the loaded project before 'startProgram' when the request has
+-- breakpoints, hdb verified none of them, and no stop at exceptions is set.
+holdBeforeStart :: RunRequest -> [BreakpointStatus] -> Bool
+holdBeforeStart req statuses =
+  not (null (requestBreakpoints req))
+    && not (any statusVerified statuses)
+    && requestExceptionStops req == NoExceptionStops
+
+-- | Start the loaded program, and wait for the first stop or the end.
+beginRun :: Run -> Live -> IO Outcome
+beginRun run live =
+  startProgram client >>= \case
+    Left failure -> OutcomeEnd <$> failBeforeStart run client failure
+    Right () -> do
+      setPhase run (Running live)
+      waitForStop client (requestStopTimeout (runRequest run)) >>= settle run live
+  where
+    client = liveClient live
 
 newRun :: RunRequest -> Phase -> IO Run
 newRun req phase = Run req <$> newIORef (RunState phase (requestExpressions req) 0 0)
 
--- | Let the program go on from the stop, and wait for the next stop or the
--- end. While the program runs (after a stop timeout), only wait again: hdb
--- does nothing on @pause@.
+-- | Start the program (before the first start) or let it go on from the stop,
+-- and wait for the next stop or the end. While the program runs (after a
+-- stop timeout), only wait again: hdb does nothing on @pause@.
 stepRun :: Run -> Resume -> IO Outcome
 stepRun run how =
   phaseOf run >>= \case
+    BeforeStart live -> beginRun run live
     AtStop live point -> goOn (liveClient live) point seconds how >>= settle run live
     Running live -> waitForStop (liveClient live) seconds >>= settle run live
     NotStarted _ end -> pure (OutcomeEnd end)
@@ -156,33 +186,37 @@ stepRun run how =
   where
     seconds = requestStopTimeout (runRequest run)
 
--- | Evaluate the expressions in the top frame of the stop. 'Nothing' when
--- the program has no stop. With an 'End', the run is over: the values are
--- what mistnet got before.
-evaluateInRun :: Run -> [Text] -> IO (Maybe ([(Text, Evaluation)], Maybe End))
+-- | Evaluate the expressions in the top frame of the stop.
+evaluateInRun :: Run -> [Text] -> IO EvaluateOutcome
 evaluateInRun run expressions =
   phaseOf run >>= \case
     AtStop live point -> do
       values <- evaluateAt (liveClient live) point expressions
-      Just . (values,) <$> endOf run
-    Over _ end -> pure (Just ([], Just end))
-    _ -> pure Nothing
+      EvaluatedAtStop values <$> endOf run
+    BeforeStart _ -> pure EvaluateNotStarted
+    Running _ -> pure EvaluateRunning
+    NotStarted _ end -> pure (EvaluatedAtStop [] (Just end))
+    Over _ end -> pure (EvaluatedAtStop [] (Just end))
 
--- | Replace all breakpoints at the stop. 'Just' also replaces the expressions
--- for later stops. The result is 'Nothing' when the program has no stop: hdb
--- does not answer @setBreakpoints@ while the program runs. A failure ends the
--- run.
+-- | Replace all breakpoints at a stop or before the program starts. 'Just'
+-- also replaces the expressions for later stops. The result is 'Nothing'
+-- while the program runs: hdb does not answer @setBreakpoints@ then. A
+-- failure ends the run.
 setRunBreakpoints :: Run -> [BreakpointSpec] -> Maybe [Text] -> IO (Maybe (Either End [BreakpointStatus]))
 setRunBreakpoints run specs expressions =
   phaseOf run >>= \case
-    AtStop live _ ->
+    BeforeStart live -> replace live (failBeforeStart run)
+    AtStop live _ -> replace live (endRun run)
+    Running _ -> pure Nothing
+    NotStarted _ end -> pure (Just (Left end))
+    Over _ end -> pure (Just (Left end))
+  where
+    replace live onFailure =
       replaceBreakpoints (liveBreakpoints live) specs >>= \case
         Right statuses -> do
           traverse_ (setExpressions run) expressions
           pure (Just (Right statuses))
-        Left failure -> Just . Left <$> endRun run (liveClient live) failure
-    Over _ end -> pure (Just (Left end))
-    _ -> pure Nothing
+        Left failure -> Just . Left <$> onFailure (liveClient live) failure
 
 -- | What the program wrote to stdout and stderr since the last call.
 newOutput :: Run -> IO Text
@@ -206,22 +240,39 @@ finishRun run = do
     -- 'endRun' has sent it.
     Over _ _ -> pure ()
     -- hdb does not answer while the program runs, while it loads the
-    -- project, or after a compile error. Stopping hdb ends the run.
+    -- project, or after a compile error, and the program did not start in
+    -- 'BeforeStart'. Stopping hdb ends the run.
+    BeforeStart _ -> pure ()
     Running _ -> pure ()
     NotStarted _ _ -> pure ()
   newOutput run
 
--- | Where the program is now. A stop needs hdb: when the connection closed
--- or the debug session ended since the program stopped, the run is over.
+-- | Where the program is now. Before the start and at a stop, the run needs
+-- hdb: when the connection closed or the debug session ended since the last
+-- step, the run is over.
 phaseOf :: Run -> IO Phase
 phaseOf run = do
   phase <- statePhase <$> readIORef (runState run)
   case phase of
+    BeforeStart (Live client _) ->
+      sessionOver client >>= \case
+        Nothing -> pure phase
+        Just err -> NotStarted (Just client) <$> failBeforeStart run client (ClientFailure err)
     AtStop (Live client _) _ ->
       sessionOver client >>= \case
         Nothing -> pure phase
         Just err -> Over client <$> endRun run client (ClientFailure err)
-    _ -> pure phase
+    NotStarted {} -> pure phase
+    Running {} -> pure phase
+    Over {} -> pure phase
+
+-- | End a run that failed after the load and before 'startProgram'. Send no
+-- @disconnect@: the program did not start.
+failBeforeStart :: Run -> Client -> Failure -> IO End
+failBeforeStart run client failure = do
+  end <- endBeforeStart client failure
+  setPhase run (NotStarted (Just client) end)
+  pure end
 
 -- | The run is over: end the debug session, and keep how the run ended. The
 -- failure is what mistnet saw. 'endDebugSession' decides what it means.
@@ -237,12 +288,14 @@ endOf run =
   phaseOf run >>= \case
     NotStarted _ end -> pure (Just end)
     Over _ end -> pure (Just end)
+    BeforeStart _ -> pure Nothing
     AtStop _ _ -> pure Nothing
     Running _ -> pure Nothing
 
 clientOf :: Phase -> Maybe Client
 clientOf = \case
   NotStarted client _ -> client
+  BeforeStart live -> Just (liveClient live)
   AtStop live _ -> Just (liveClient live)
   Running live -> Just (liveClient live)
   Over client _ -> Just client

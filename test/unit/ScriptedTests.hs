@@ -372,11 +372,7 @@ scriptedTests =
                       ++ [disconnected]
               withPeer script $ \peer -> do
                 sessions <- newSessionsWith (peerConnector peer) 600
-                let call name' arguments' =
-                      snd (mcpTools sessions) anonymousContext name' (Map.fromList arguments') >>= \case
-                        Right (Mcp.Complete ToolResult {toolResultIsError = False, toolResultContent = [ContentText text]}) ->
-                          pure text
-                        other -> assertFailure ("expected tool text, got " ++ show other)
+                let call = callMcpTool sessions
                 flip finally (closeSessions sessions) $ do
                   started <-
                     call
@@ -503,7 +499,174 @@ scriptedTests =
               ended <- endSession sessions
               ended @?= Reply root (EndedOnRequest "")
             peerReport peer >>= (@?= [])
+    , testCase "a session with no verified breakpoint waits before starting the program" $
+        withProject $ \root -> do
+          let main = root </> "app" </> "Main.hs"
+              script =
+                beforeBreakpoints
+                  ++ [ on "setBreakpoints" [breakpointReply False]
+                     , on "setBreakpoints" [Respond (breakpointsReply [Just 17])]
+                     , on "configurationDone" [Respond Null, output "stdout" "start\n", stopped]
+                     ]
+                  ++ stopSteps root
+                  ++ [evaluateReply "6", disconnected]
+          withPeer script $ \peer -> do
+            sessions <- newSessionsWith (peerConnector peer) 600
+            let call = callMcpTool sessions
+            flip finally (closeSessions sessions) $ do
+              started <-
+                call
+                  "session_start"
+                  [ ("project", toJSON root)
+                  , ("breakpoints", toJSON ["app/Main.hs:13" :: Text])
+                  , ("expressions", toJSON ["x" :: Text])
+                  ]
+              started
+                @?= "Breakpoints:\n  app/Main.hs:13  not verified: hdb cannot stop at this line\n\n\
+                    \hdb verified no breakpoint, so mistnet did not start the program.\
+                    \ The session is open.\
+                    \ Set breakpoints and step to start the program, or end the session.\n"
+              evaluated <- call "session_evaluate" [("expressions", toJSON ["1 + 1" :: Text])]
+              evaluated
+                @?= "The program has not started, so there is no stop.\
+                    \ Set breakpoints and step to start the program, or end the session.\n"
+              set <-
+                call
+                  "session_breakpoints"
+                  [ ("breakpoints", toJSON ["app/Main.hs:17" :: Text])
+                  , ("expressions", toJSON ["doubled" :: Text])
+                  ]
+              set @?= "Breakpoints:\n  app/Main.hs:17  verified\n"
+              moved <- call "session_step" [("action", toJSON ("continue" :: Text))]
+              moved
+                @?= renderSessionReply
+                  ( Reply
+                      root
+                      ( Moved
+                          (OutcomeStop 1 ((firstStop root) {stopValues = [("doubled", Typed "6" "Int")]}))
+                          "start\n"
+                      )
+                  )
+              ended <- call "session_end" []
+              ended @?= "End: mistnet ended the session. The program did not finish.\n"
+            peerReport peer >>= (@?= [])
+            requests <- peerRequests peer
+            map fst requests
+              @?= [ "initialize"
+                  , "launch"
+                  , "setExceptionBreakpoints"
+                  , "setBreakpoints"
+                  , "setBreakpoints"
+                  , "configurationDone"
+                  , "stackTrace"
+                  , "scopes"
+                  , "variables"
+                  , "evaluate"
+                  , "disconnect"
+                  ]
+            setRequests requests @?= [(Just main, [13]), (Just main, [17])]
+    , testCase "ending a session before the program starts sends no configurationDone and no disconnect" $
+        withProject $ \root -> do
+          let script = beforeBreakpoints ++ [on "setBreakpoints" [breakpointReply False]]
+          withPeer script $ \peer -> do
+            sessions <- newSessionsWith (peerConnector peer) 600
+            let call = callMcpTool sessions
+            flip finally (closeSessions sessions) $ do
+              _ <- call "session_start" [("project", toJSON root), ("breakpoints", toJSON ["app/Main.hs:13" :: Text])]
+              ended <- call "session_end" []
+              ended @?= "End: mistnet ended the session. The program did not finish.\n"
+            peerReport peer >>= (@?= [])
+    , testCase "session_step starts the program even when no breakpoint is verified" $
+        withProject $ \root -> do
+          let script =
+                beforeBreakpoints
+                  ++ [ on "setBreakpoints" [breakpointReply False]
+                     , on "configurationDone" (Respond Null : programReturns)
+                     , disconnected
+                     ]
+          withPeer script $ \peer -> do
+            sessions <- newSessionsWith (peerConnector peer) 600
+            let call = callMcpTool sessions
+            flip finally (closeSessions sessions) $ do
+              _ <- call "session_start" [("project", toJSON root), ("breakpoints", toJSON ["app/Main.hs:13" :: Text])]
+              moved <- call "session_step" [("action", toJSON ("next" :: Text))]
+              moved @?= "End: the program finished.\nThe session is over.\n"
+            peerReport peer >>= (@?= [])
+    , testCase "a session with an unverified breakpoint still starts when exception stops are set" $
+        withProject $ \root -> do
+          let script = startUp [on "setBreakpoints" [breakpointReply False]] programReturns ++ [disconnected]
+          withPeer script $ \peer -> do
+            sessions <- newSessionsWith (peerConnector peer) 600
+            let call = callMcpTool sessions
+            flip finally (closeSessions sessions) $ do
+              started <-
+                call
+                  "session_start"
+                  [ ("project", toJSON root)
+                  , ("breakpoints", toJSON ["app/Main.hs:13" :: Text])
+                  , ("exceptions", toJSON ("uncaught" :: Text))
+                  ]
+              started
+                @?= "Breakpoints:\n  app/Main.hs:13  not verified: hdb cannot stop at this line\n\n\
+                    \Program output: none\n\nEnd: the program finished.\nThe session is over.\n"
+            peerReport peer >>= (@?= [])
+    , testGroup
+        "hdb goes away before the program starts in a session"
+        [ testCase "the connection closes before session_evaluate, without disconnect" $
+            withProject $ \root -> do
+              let script = beforeBreakpoints ++ [on "setBreakpoints" [breakpointReply False, Hangup]]
+              withPeer script $ \peer -> do
+                sessions <- newSessionsWith (peerConnector peer) 600
+                let call = callMcpTool sessions
+                flip finally (closeSessions sessions) $ do
+                  _ <- call "session_start" [("project", toJSON root), ("breakpoints", toJSON ["app/Main.hs:13" :: Text])]
+                  evaluated <- call "session_evaluate" [("expressions", toJSON ["1 + 1" :: Text])]
+                  evaluated @?= "End: mistnet failed: hdb closed the connection\nThe session is over.\n"
+                  after <- call "session_step" [("action", toJSON ("continue" :: Text))]
+                  after @?= "There is no open session. Start a session first.\n"
+                peerReport peer >>= (@?= [])
+        , testCase "hdb refuses session_breakpoints before the program starts, without disconnect" $
+            withProject $ \root -> do
+              let script =
+                    beforeBreakpoints
+                      ++ [ on "setBreakpoints" [breakpointReply False]
+                         , on "setBreakpoints" [Refuse "no"]
+                         ]
+              withPeer script $ \peer -> do
+                sessions <- newSessionsWith (peerConnector peer) 600
+                let call = callMcpTool sessions
+                flip finally (closeSessions sessions) $ do
+                  _ <- call "session_start" [("project", toJSON root), ("breakpoints", toJSON ["app/Main.hs:13" :: Text])]
+                  set <- call "session_breakpoints" [("breakpoints", toJSON ["app/Main.hs:17" :: Text])]
+                  set @?= "End: mistnet failed: hdb could not do setBreakpoints: no\nThe session is over.\n"
+                peerReport peer >>= (@?= [])
+        , testCase "hdb aborts during configurationDone on session_step, without disconnect" $
+            withProject $ \root -> do
+              let script =
+                    beforeBreakpoints
+                      ++ [ on "setBreakpoints" [breakpointReply False]
+                         , on "configurationDone" (hdbAborts ++ [Refuse hdbCause])
+                         ]
+              withPeer script $ \peer -> do
+                sessions <- newSessionsWith (peerConnector peer) 600
+                let call = callMcpTool sessions
+                flip finally (closeSessions sessions) $ do
+                  _ <- call "session_start" [("project", toJSON root), ("breakpoints", toJSON ["app/Main.hs:13" :: Text])]
+                  moved <- call "session_step" [("action", toJSON ("continue" :: Text))]
+                  moved
+                    @?= "End: hdb ended the debug session before the program finished. Its last message:\n\
+                        \  Aborted debugger thread: boom\nThe session is over.\n"
+                peerReport peer >>= (@?= [])
+        ]
     ]
+
+-- | Call an MCP tool of the server, and return its text.
+callMcpTool :: Sessions -> Text -> [(Text, Value)] -> IO Text
+callMcpTool sessions name arguments =
+  snd (mcpTools sessions) anonymousContext name (Map.fromList arguments) >>= \case
+    Right (Mcp.Complete ToolResult {toolResultIsError = False, toolResultContent = [ContentText text]}) ->
+      pure text
+    other -> assertFailure ("expected tool text, got " ++ show other)
 
 -- | A way in which hdb goes away while mistnet waits for a reply.
 data Gone = Gone
@@ -567,7 +730,7 @@ goneAtStop gone =
            withProject $ \root ->
              withPeer (atFirstStop root ++ lost) $ \peer -> do
                withRun (peerConnector peer) (scriptedRequest root) $ \run _ _ -> do
-                 evaluateInRun run [] >>= (@?= Just ([], Just end))
+                 evaluateInRun run [] >>= (@?= EvaluatedAtStop [] (Just end))
                  setRunBreakpoints run [inMain 5] Nothing >>= (@?= Just (Left end))
                  stepRun run ResumeContinue >>= (@?= OutcomeEnd end)
                  finishRun run >>= (@?= "")

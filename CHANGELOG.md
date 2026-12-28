@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- When `session_start` has breakpoints, hdb verifies none of them, and
+  `exceptions` is `none`, mistnet no longer starts the program. The session
+  stays open with the loaded project. Use `session_breakpoints` to change
+  the breakpoints, and `session_step` to start the program. Before, mistnet
+  ran the program to the end and closed the session. `snapshot` still runs
+  the program.
 - mistnet now adds a note after an expression error with `Cannot resolve
   unknown runtime type` or `is an interactive-debugger skolem`. The note says
   to break in a caller, or to give the source type (not from `Locals`) with
@@ -66,6 +72,11 @@
   the stop limit: the field `optionsStops` is now `snapshotStops`.
   `buildSnapshotRequest` and `SnapshotCommand` take a `SnapshotOptions`, and
   `buildRunRequest` takes a `RunOptions`.
+- For code that imports the library: `Outcome` has the new constructor
+  `OutcomeNotStarted`, and `Answer` in `Mistnet.Session` has
+  `ProgramNotStarted`. `evaluateInRun` in `Mistnet.Run` now gives an
+  `EvaluateOutcome` (`EvaluatedAtStop`, `EvaluateNotStarted` or
+  `EvaluateRunning`).
 - For code that imports the library: `SessionBreakpoints` in
   `Mistnet.Mcp.Tool` now has the field `expressions :: Maybe [Text]`.
   `setSessionBreakpoints` in `Mistnet.Session` and `setRunBreakpoints` in

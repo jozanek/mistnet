@@ -10,11 +10,13 @@
 --
 -- * hdb answers 'goOn', 'lookAt' and 'evaluateAt' only at a stop.
 -- * A 'StopPoint' is good only until the program goes on.
+-- * 'endBeforeStart' is for a run after the load and before 'startProgram'.
 -- * 'endDebugSession' is only for a run that started: hdb may not answer
 --   @disconnect@ before that. Send no request after it.
 module Mistnet.Hdb.Dialect
   ( -- * The start
     setUp
+  , startProgram
 
     -- * To the next stop
   , Wait (..)
@@ -27,6 +29,7 @@ module Mistnet.Hdb.Dialect
   , evaluateAt
 
     -- * The end
+  , endBeforeStart
   , endDebugSession
 
     -- * Output
@@ -36,6 +39,7 @@ module Mistnet.Hdb.Dialect
 import Control.Monad (forM, guard, void)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
 import Data.Aeson (Value (Null), object, (.=))
+import Data.Bifunctor (first)
 import Data.Either (fromRight, lefts)
 import Data.Maybe (listToMaybe, maybeToList)
 import Data.Text (Text)
@@ -58,11 +62,12 @@ import Mistnet.Dap.Message qualified as Dap
 import Mistnet.Run.Types
 import System.FilePath ((</>))
 
--- | Load the project, set the breakpoints of the request, and start the
--- program. hdb takes breakpoints only after the load and before the start.
--- The first request after @launch@ waits until hdb has loaded the project.
--- The request must have the real path of the project folder. The result has
--- the breakpoints of this connection, and the state of each breakpoint.
+-- | Load the project, and set the breakpoints of the request. It does not
+-- start the program yet: 'startProgram' sends @configurationDone@. hdb takes
+-- breakpoints only after the load and before the start. The first request
+-- after @launch@ waits until hdb has loaded the project. The request must
+-- have the real path of the project folder. The result has the breakpoints
+-- of this connection, and the state of each breakpoint.
 setUp :: Client -> RunRequest -> IO (Either End (Breakpoints, [BreakpointStatus]))
 setUp client req = do
   breakpoints <- newBreakpoints client (requestProjectRoot req)
@@ -74,7 +79,6 @@ setUp client req = do
       $ request client loadTime "setExceptionBreakpoints"
       $ object ["filters" .= exceptionFilters (requestExceptionStops req)]
     statuses <- ExceptT (replaceBreakpoints breakpoints (requestBreakpoints req))
-    ask ClientFailure (request client replyTimeout "configurationDone" Null)
     pure (breakpoints, statuses)
   either (fmap Left . setUpEnd client) (pure . Right) done
   where
@@ -88,6 +92,10 @@ setUp client req = do
         "initialized" -> pure ()
         "terminated" -> throwE (ClientFailure Ended)
         _ -> waitForInitialized
+
+-- | Start the loaded program. Before this, hdb still takes @setBreakpoints@.
+startProgram :: Client -> IO (Either Failure ())
+startProgram client = first ClientFailure . void <$> request client replyTimeout "configurationDone" Null
 
 -- | How a failure during the set-up ends the run. If the session ended, hdb
 -- could not load the project, and its output says why. A cabal error comes
@@ -235,6 +243,13 @@ evaluateAt client point expressions = do
   case frames of
     Left problem -> pure [(expression, CouldNotEvaluate problem) | expression <- expressions]
     Right list -> evaluateAll client (topFrame list) expressions
+
+-- | Decide how a run ended when it failed after the load and before
+-- 'startProgram'. Send no @disconnect@: the program did not start.
+endBeforeStart :: Client -> Failure -> IO End
+endBeforeStart client failure = do
+  over <- sessionOver client
+  if over == Just Ended then endByHdb client else pure (EndFailed failure)
 
 -- | Send @disconnect@, and decide how the run ended. The failure is what
 -- mistnet saw. When hdb ended the debug session, hdb knows more, so its
