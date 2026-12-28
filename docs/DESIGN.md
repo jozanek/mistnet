@@ -236,6 +236,9 @@ and give the same error messages. A breakpoint is text in both:
   `Mistnet.Render` does not read these conventions. The comments in
   `Mistnet.Hdb.Dialect` give hdb's rules. Its interface has no DAP
   message, and it exports no conversion (see "Exports are for callers").
+  The text of a GHC error is not a convention of hdb. `Mistnet.Render`
+  looks for two GHC messages inside `Untyped`, only to add a note. An
+  integration test fails when GHC changes them.
 - **Two modules know how hdb talks.** `Mistnet.Hdb.Dialect` knows the load,
   the steps, the stops and the end. `Mistnet.Breakpoints` knows the
   breakpoints: their paths, their requests and the replies. These rules are

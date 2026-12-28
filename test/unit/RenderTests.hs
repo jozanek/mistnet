@@ -120,6 +120,66 @@ renderTests =
     , testCase "a timeout of stackTrace during an evaluation gets no evaluate hint" $
         session (Evaluated [("x", CouldNotEvaluate (ClientFailure (NoReply "stackTrace" 30)))])
           @?= "Expressions:\n  x: mistnet could not evaluate it: hdb did not answer the stackTrace request within 30 s\n"
+    , testCase "an expression that fails with an unknown runtime type gets a note" $ do
+        let err =
+              "<interactive>:1:1: error: [GHC-39999]\n\
+              \    * No instance for `Show (t Id)' arising from a use of `show'\n\
+              \      Cannot resolve unknown runtime type `t'\n\
+              \      Use :print or :force to determine these types"
+            skolemErr =
+              "<interactive>:1:10: error: [GHC-25897]\n\
+              \    * Couldn't match type `t' with `Set.Set'\n\
+              \      Expected: Set.Set Id\n\
+              \        Actual: t Id\n\
+              \      `t' is an interactive-debugger skolem"
+            note =
+              "\nNote: GHC does not know a type that an expression needs.\
+              \ Break in a caller where the type is known, or give the type from the source, not from Locals,\
+              \ for example show (Unsafe.Coerce.unsafeCoerce ids :: Set.Set Id).\
+              \ A wrong type can crash the program.\n"
+            stop =
+              Stop
+                { stopReason = "breakpoint"
+                , stopException = Nothing
+                , stopFrames = []
+                , stopLocals = [Local "n" (Just "Int") (Just "1")]
+                , stopValues = [("show ids", Untyped err), ("Set.size ids", Untyped skolemErr)]
+                , stopProblems = []
+                }
+        -- Two failures give one note, and without _ only the unknown-type note comes.
+        assertEndsWith (renderSnapshot (SnapshotResult "/work/demo" [] [stop] "" StopLimit)) $
+          "End: mistnet ended the session after 1 stop. The program did not finish.\n" <> note
+        session (Evaluated [("show ids", Untyped err)])
+          @?= "Expressions:\n  show ids: " <> T.replace "\n" "\n    " err <> "\n" <> note
+        session (Evaluated [("Set.size ids", Untyped skolemErr)])
+          @?= "Expressions:\n  Set.size ids: " <> T.replace "\n" "\n    " skolemErr <> "\n" <> note
+        let closed = ClientFailure (Closed ClosedByHdb)
+        session (EvaluatedLast [("show ids", Untyped err)] (EndFailed closed) "")
+          @?= "Expressions:\n  show ids: "
+            <> T.replace "\n" "\n    " err
+            <> "\nEnd: mistnet failed: hdb closed the connection\nThe session is over.\n"
+            <> note
+        let lazyStop = stop {stopLocals = [Local "ids" (Just "Set Int") Nothing]}
+        assertEndsWith (session (Started [] (OutcomeStop 1 lazyStop) "")) $
+          "\nNote: _ is a value that the program has not evaluated yet. Ask for an expression to evaluate it.\n"
+            <> note
+        -- After a step, the note about _ is omitted, while the unknown-type note still comes.
+        assertEndsWith (session (Moved (OutcomeStop 2 lazyStop) "")) $
+          "The session is open, and the program is stopped.\n" <> note
+        assertEndsWith (session (Moved (OutcomeLastStop 2 lazyStop (EndFailed closed)) "")) $
+          "End: mistnet failed: hdb closed the connection\nThe session is over.\n" <> note
+    , testCase "a value or a thrown exception with the unknown-type text gets no note" $
+        session
+          ( Evaluated
+              [ ("msg", Typed "\"Cannot resolve unknown runtime type\"" "String")
+              , ("boom", Threw "is an interactive-debugger skolem")
+              , ("y", Untyped "<interactive>:1:1: error: Variable not in scope: y")
+              ]
+          )
+          @?= "Expressions:\n\
+              \  msg :: String = \"Cannot resolve unknown runtime type\"\n\
+              \  boom: the evaluation threw an exception: is an interactive-debugger skolem\n\
+              \  y: <interactive>:1:1: error: Variable not in scope: y\n"
     , testCase "a session without breakpoints says so" $
         session (BreakpointsSet []) @?= "Breakpoints: none\n"
     , testCase "a call without an open session says how the last session ended" $ do
@@ -136,6 +196,7 @@ renderTests =
     ]
   where
     session = renderSessionReply . Reply "/work/demo"
+    assertEndsWith actual suffix = T.takeEnd (T.length suffix) actual @?= suffix
     endLine end = last (T.lines (renderSnapshot sample {resultStops = [], resultEnd = end}))
     breakpointLines statuses =
       take (length statuses) . drop 1 . T.lines $
@@ -165,6 +226,14 @@ sample =
                   , Threw "boom\n\nHasCallStack backtrace:\n  error, called at /work/demo/app/Main.hs:4:23 in main:Main\n"
                   )
                 , ("y", Untyped "<interactive>:1:1: error: [GHC-88464]\n    Variable not in scope: y")
+                ,
+                  ( "show ids"
+                  , Untyped
+                      "<interactive>:1:1: error: [GHC-39999]\n\
+                      \    * No instance for `Show (t Id)' arising from a use of `show'\n\
+                      \      Cannot resolve unknown runtime type `t'\n\
+                      \      Use :print or :force to determine these types"
+                  )
                 , ("z", CouldNotEvaluate (ClientFailure (NoReply "evaluate" 30)))
                 ]
             , stopProblems = []
