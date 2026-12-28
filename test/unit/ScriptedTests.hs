@@ -27,7 +27,7 @@ import Data.Text (Text)
 import MCP.Server (Content (..), ToolResult (..), anonymousContext)
 import MCP.Server qualified as Mcp
 import Mistnet.Mcp (mcpTools)
-import Mistnet.Render (renderSessionReply)
+import Mistnet.Render (renderSessionReply, renderSnapshot)
 import Mistnet.Run (evaluateInRun, finishRun, setRunBreakpoints, stepRun, withRun)
 import Mistnet.Run.Types
 import Mistnet.Session
@@ -344,7 +344,7 @@ scriptedTests =
             flip finally (closeSessions sessions) $ do
               started <- startSession sessions ((scriptedRequest root) {requestBreakpoints = [breakpointAt "app/Main.hs" 5]})
               started
-                @?= Reply root (Started [BreakpointStatus (breakpointAt "app/Main.hs" 5) (Verified (Just 5))] (OutcomeStop 1 (firstStop root)) "")
+                @?= Reply root (Started [BreakpointStatus (breakpointAt "app/Main.hs" 5) (Verified (Just 5))] (OutcomeStop 1 (firstStop root)) [] "")
               set <- setSessionBreakpoints sessions [breakpointAt lib 9] Nothing
               set @?= Reply root (BreakpointsSet [BreakpointStatus (breakpointAt lib 9) (Verified (Just 9))])
               _ <- endSession sessions
@@ -393,6 +393,7 @@ scriptedTests =
                           ( Started
                               [BreakpointStatus (inMain 5) (Verified (Just 5))]
                               (OutcomeStop 1 ((firstStop root) {stopValues = [("x", Typed "3" "Int")]}))
+                              []
                               ""
                           )
                       )
@@ -407,6 +408,7 @@ scriptedTests =
                           root
                           ( Moved
                               (OutcomeStop 2 ((firstStop root) {stopValues = [(expr, Typed value "Int") | (expr, value) <- expected]}))
+                              []
                               ""
                           )
                       )
@@ -470,7 +472,7 @@ scriptedTests =
             flip finally (closeSessions sessions) $ do
               _ <- startSession sessions (scriptedRequest root)
               set <- setSessionBreakpoints sessions [inMain 5] Nothing
-              set @?= Reply root (Moved (OutcomeEnd (EndFailed (ClientFailure (Failed "setBreakpoints" (Just "no"))))) "")
+              set @?= Reply root (Moved (OutcomeEnd (EndFailed (ClientFailure (Failed "setBreakpoints" (Just "no"))))) [] "")
               after <- stepSession sessions ResumeContinue
               after @?= NoSession ExitEnded
             peerReport peer >>= (@?= [])
@@ -481,9 +483,9 @@ scriptedTests =
             sessions <- newSessionsWith (peerConnector peer) 600
             flip finally (closeSessions sessions) $ do
               started <- startSession sessions (scriptedRequest root)
-              started @?= Reply root (Started [] (OutcomeStop 1 (firstStop root)) "")
+              started @?= Reply root (Started [] (OutcomeStop 1 (firstStop root)) [] "")
               moved <- stepSession sessions ResumeContinue
-              moved @?= Reply root (Moved (OutcomeEnd EndFinished) "")
+              moved @?= Reply root (Moved (OutcomeEnd EndFinished) [] "")
               after <- stepSession sessions ResumeContinue
               after @?= NoSession ExitEnded
             peerReport peer >>= (@?= [])
@@ -495,13 +497,142 @@ scriptedTests =
             sessions <- newSessionsWith (peerConnector peer) 600
             flip finally (closeSessions sessions) $ do
               started <- startSession sessions ((scriptedRequest root) {requestStopTimeout = 1})
-              started @?= Reply root (Started [] (OutcomeRunning 1) "")
+              started @?= Reply root (Started [] (OutcomeRunning 1) [] "")
               evaluated <- evaluateInSession sessions ["1 + 1"]
               evaluated @?= Reply root ProgramRuns
               set <- setSessionBreakpoints sessions [breakpointAt "app/Main.hs" 5] (Just ["y"])
               set @?= Reply root ProgramRuns
               ended <- endSession sessions
-              ended @?= Reply root (EndedOnRequest "")
+              ended @?= Reply root (EndedOnRequest [] "")
+            peerReport peer >>= (@?= [])
+    , testCase "a snapshot shows each distinct error of a breakpoint condition once" $
+        withProject $ \root -> do
+          let conditionFailed lines' =
+                [ Emit "output" (object ["output" .= String ("Evaluation of conditional breakpoint expression failed with " <> first)])
+                | first : _ <- [lines']
+                ]
+                  ++ [Emit "output" (object ["output" .= String line]) | line <- drop 1 lines']
+                  ++ [Emit "output" (object ["output" .= String "Ignoring...\n"])]
+              scopeErr = ["<interactive>:1:1: error: Variable not in scope: nope\n"]
+              typeErr =
+                [ "<interactive>:1:12: error: [GHC-83865]\n"
+                , "    * Expected: Bool\n"
+                , "        Actual: Int\n"
+                ]
+              thrownErr ghci =
+                [ "bad\n"
+                , "\n"
+                , "HasCallStack backtrace:\n"
+                , "  error, called at <interactive>:1:2 in interactive:Ghci" <> ghci <> "\n"
+                , "\n"
+                ]
+              events =
+                conditionFailed scopeErr
+                  ++ conditionFailed scopeErr
+                  ++ conditionFailed typeErr
+                  ++ conditionFailed (thrownErr "4")
+                  ++ conditionFailed typeErr
+                  ++ conditionFailed (thrownErr "5")
+                  ++ [output "stdout" "done\n"]
+                  ++ programReturns
+              spec = (inMain 5) {breakpointCondition = Just "nope"}
+              script = startUp [on "setBreakpoints" [breakpointReply True]] events ++ [disconnected]
+          scripted <- runScripted root (\r -> r {requestBreakpoints = [spec]}) 1 script
+          scriptedReport scripted @?= []
+          renderSnapshot (scriptedResult scripted)
+            @?= "Breakpoints:\n  app/Main.hs:5 if nope  verified\n\n\
+                \Breakpoint condition errors:\n\
+                \  <interactive>:1:1: error: Variable not in scope: nope\n\
+                \  <interactive>:1:12: error: [GHC-83865]\n\
+                \        * Expected: Bool\n\
+                \            Actual: Int\n\
+                \  bad\n\n\
+                \    HasCallStack backtrace:\n\
+                \      error, called at <interactive>:1:2 in interactive:Ghci4\n\n\
+                \Program output:\n  done\n\n\
+                \End: the program finished.\n"
+    , testCase "a session shows new condition errors at a stop, after a timeout, and at the end" $
+        withProject $ \root -> do
+          let condLine msg =
+                [ Emit "output" (object ["output" .= String ("Evaluation of conditional breakpoint expression failed with " <> msg <> "\n")])
+                , Emit "output" (object ["output" .= String "Ignoring...\n"])
+                ]
+              script =
+                startUp [on "setBreakpoints" [breakpointReply True]] (condLine "nope" ++ [stopped])
+                  ++ stopSteps root
+                  ++ [ on
+                         "next"
+                         ( Respond Null
+                             : condLine "\"expression resultType is != Bool\""
+                             ++ condLine "\"expression resultType is != Bool\""
+                         )
+                     ]
+          withPeer script $ \peer -> do
+            sessions <- newSessionsWith (peerConnector peer) 600
+            let call name' arguments' =
+                  snd (mcpTools sessions) anonymousContext name' (Map.fromList arguments') >>= \case
+                    Right (Mcp.Complete ToolResult {toolResultIsError = False, toolResultContent = [ContentText text]}) ->
+                      pure text
+                    other -> assertFailure ("expected tool text, got " ++ show other)
+            flip finally (closeSessions sessions) $ do
+              started <-
+                call
+                  "session_start"
+                  [ ("project", toJSON root)
+                  , ("breakpoints", toJSON ["app/Main.hs:5 if nope" :: Text])
+                  , ("timeout", toJSON (1 :: Int))
+                  ]
+              started
+                @?= "Breakpoints:\n  app/Main.hs:5 if nope  verified\n\n\
+                    \Stop 1: breakpoint\n  Stack:\n    Main.main  app/Main.hs:5:3\n  Locals:\n    x :: Int = 3\n\n\
+                    \Breakpoint condition errors:\n  nope\n\n\
+                    \Program output: none\n\n\
+                    \The session is open, and the program is stopped.\n"
+              timedOut <- call "session_step" [("action", toJSON ("next" :: Text))]
+              timedOut
+                @?= "Breakpoint condition errors:\n  \"expression resultType is != Bool\"\n\n\
+                    \The program did not stop or finish within 1 s. It still runs, and the session is open.\
+                    \ Step to wait for a stop, or end the session.\n"
+              -- Neither old error comes again when the session ends with no new condition error.
+              ended <- call "session_end" []
+              ended @?= "End: mistnet ended the session. The program did not finish.\n"
+            peerReport peer >>= (@?= [])
+    , testCase "a session shows condition errors when a step runs to the end of the program" $
+        withProject $ \root -> do
+          let failed =
+                [ Emit
+                    "output"
+                    ( object
+                        [ "output"
+                            .= String
+                              "Evaluation of conditional breakpoint expression failed with <interactive>:1:1: error: Variable not in scope: nope\n"
+                        ]
+                    )
+                , Emit "output" (object ["output" .= String "Ignoring...\n"])
+                ]
+              script =
+                atFirstStop root
+                  ++ [ on "setBreakpoints" [breakpointReply True]
+                     , on "continue" (Respond Null : failed ++ output "stdout" "done\n" : programReturns)
+                     , disconnected
+                     ]
+          withPeer script $ \peer -> do
+            sessions <- newSessionsWith (peerConnector peer) 600
+            let call name' arguments' =
+                  snd (mcpTools sessions) anonymousContext name' (Map.fromList arguments') >>= \case
+                    Right (Mcp.Complete ToolResult {toolResultIsError = False, toolResultContent = [ContentText text]}) ->
+                      pure text
+                    other -> assertFailure ("expected tool text, got " ++ show other)
+            flip finally (closeSessions sessions) $ do
+              _ <- call "session_start" [("project", toJSON root)]
+              _ <- call "session_breakpoints" [("breakpoints", toJSON ["app/Main.hs:9 if nope == 1" :: Text])]
+              moved <- call "session_step" [("action", toJSON ("continue" :: Text))]
+              moved
+                @?= "Breakpoint condition errors:\n\
+                    \  <interactive>:1:1: error: Variable not in scope: nope\n\n\
+                    \New program output:\n  done\n\n\
+                    \End: the program finished.\n\
+                    \The session is over.\n"
             peerReport peer >>= (@?= [])
     ]
 
@@ -539,12 +670,12 @@ goneAtStop gone =
   ]
     ++ [ testCase (goneName gone <> ": the start of a session") $
            inSession (const (startUp [] [stopped] ++ lost)) $ \root sessions started -> do
-             started @?= Reply root (Started [] (OutcomeLastStop 1 (emptyStop root) end) "")
+             started @?= Reply root (Started [] (OutcomeLastStop 1 (emptyStop root) end) [] "")
              isOver sessions
        , testCase (goneName gone <> ": a step of a session") $
            inSession (\root -> atFirstStop root ++ [on "next" [Respond Null, stopped]] ++ lost) $ \root sessions _ -> do
              moved <- stepSession sessions ResumeNext
-             moved @?= Reply root (Moved (OutcomeLastStop 2 (emptyStop root) end) "")
+             moved @?= Reply root (Moved (OutcomeLastStop 2 (emptyStop root) end) [] "")
              isOver sessions
        , testCase (goneName gone <> ": an evaluation in a session keeps the values before it")
            $ inSession
@@ -561,7 +692,7 @@ goneAtStop gone =
        , testCase (goneName gone <> ": a change of the breakpoints in a session") $
            inSession (\root -> atFirstStop root ++ [on "setBreakpoints" (goneActions gone)] ++ goneAfter gone) $ \root sessions _ -> do
              answer <- setSessionBreakpoints sessions [inMain 5] (Just ["y"])
-             answer @?= Reply root (Moved (OutcomeEnd end) "")
+             answer @?= Reply root (Moved (OutcomeEnd end) [] "")
              isOver sessions
        , testCase (goneName gone <> ": a run that is over keeps its end") $
            withProject $ \root ->

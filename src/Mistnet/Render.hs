@@ -23,11 +23,14 @@ import System.FilePath (addTrailingPathSeparator)
 
 renderSnapshot :: SnapshotResult -> Text
 renderSnapshot result =
-  relative (resultProjectRoot result) (T.unlines (breakpointLines ++ stopLines ++ outputLines ++ endLines ++ noteLines))
+  relative
+    (resultProjectRoot result)
+    (T.unlines (breakpointLines ++ stopLines ++ conditionErrorLines ++ outputLines ++ endLines ++ noteLines))
   where
     stops = resultStops result
     breakpointLines = breakpointSection (resultBreakpoints result)
     stopLines = concat (zipWith renderStop [1 :: Int ..] stops)
+    conditionErrorLines = conditionErrorSection (resultConditionErrors result)
     outputLines =
       programOutputSection (null stops && snapshotFailed (resultEnd result)) (resultOutput result)
     endLines = snapshotEndLines (length stops) (resultEnd result)
@@ -41,6 +44,13 @@ relative root = T.replace (T.pack (addTrailingPathSeparator root)) ""
 breakpointSection :: [BreakpointStatus] -> [Text]
 breakpointSection [] = []
 breakpointSection statuses = "Breakpoints:" : map breakpointStatusLine statuses ++ [""]
+
+-- | Errors from evaluating breakpoint conditions. Without errors, there is
+-- no section.
+conditionErrorSection :: [Text] -> [Text]
+conditionErrorSection [] = []
+conditionErrorSection errors =
+  "Breakpoint condition errors:" : concatMap (indentBlock "  " . textLines) errors ++ [""]
 
 -- | The program output of a snapshot, or of the start of a session. The
 -- 'Bool' says that the session failed before its first stop: in most cases
@@ -89,11 +99,13 @@ renderSessionReply (NoSession exit) =
 renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines answer))
   where
     -- The note about _ comes only in the first answer, not after each stop.
-    answerLines (Started statuses outcome output) =
-      breakpointSection statuses ++ outcomeLines outcome (startOutput outcome output) ++ startNotes outcome
+    answerLines (Started statuses outcome errors output) =
+      breakpointSection statuses
+        ++ outcomeLines outcome (conditionErrorSection errors ++ startOutput outcome output)
+        ++ startNotes outcome
     answerLines (StartFailed exit) = [failedLine (startFailure exit), "The session is over."]
-    answerLines (Moved outcome output) =
-      outcomeLines outcome (newOutputSection output) ++ stopUnknownTypeNote outcome
+    answerLines (Moved outcome errors output) =
+      outcomeLines outcome (conditionErrorSection errors ++ newOutputSection output) ++ stopUnknownTypeNote outcome
     answerLines (Evaluated values) = valueLines values ++ unknownTypeNote values
     answerLines (EvaluatedLast values end output) =
       -- Without values, hdb was gone before the evaluation.
@@ -105,8 +117,10 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
     answerLines (BreakpointsSet statuses) = "Breakpoints:" : map breakpointStatusLine statuses
     answerLines ProgramRuns =
       ["The program runs, so there is no stop. Step to wait for a stop, or end the session."]
-    answerLines (EndedOnRequest output) =
-      newOutputSection output ++ ["End: mistnet ended the session. The program did not finish."]
+    answerLines (EndedOnRequest errors output) =
+      conditionErrorSection errors
+        ++ newOutputSection output
+        ++ ["End: mistnet ended the session. The program did not finish."]
 
     startNotes outcome = unevaluatedNote (outcomeStop outcome) ++ stopUnknownTypeNote outcome
     stopUnknownTypeNote = unknownTypeNote . concatMap stopValues . outcomeStop

@@ -125,6 +125,21 @@ snapshotTests =
         assertBool (T.unpack text) ("is an interactive-debugger skolem" `T.isInfixOf` text)
         assertBool (T.unpack text) $
           "\nNote: GHC does not know a type that an expression needs." `T.isInfixOf` text
+    , testCase "failed breakpoint conditions show each distinct error once" $ do
+        root <- makeAbsolute ("test/integration/programs" </> "counter")
+        let req =
+              (defaultRequest root "app/Main.hs")
+                { requestBreakpoints =
+                    [ (breakpointAt "app/Main.hs" 8) {breakpointCondition = Just "nope == 1"}
+                    , (breakpointAt "app/Main.hs" 16) {breakpointCondition = Just "(error \"bad\" :: Bool)"}
+                    , (breakpointAt "app/Main.hs" 17) {breakpointCondition = Just "doubled"}
+                    ]
+                }
+        text <- renderSnapshot <$> runSnapshot (defaultSnapshot req)
+        assertBool (T.unpack text) ("Breakpoint condition errors:\n" `T.isInfixOf` text)
+        assertBool (T.unpack text) ("Variable not in scope: nope" `T.isInfixOf` text)
+        length (T.breakOnAll "\"expression resultType is != Bool\"" text) @?= 1
+        length (T.breakOnAll "HasCallStack backtrace:" text) @?= 1
     , golden "thunk-throws" "thunk" $ \r ->
         r {requestBreakpoints = [breakpointAt "app/Main.hs" 7], requestExpressions = ["x", "1 + 1"]}
     , golden "crash-uncaught-stop" "crash" $ \r ->

@@ -31,12 +31,16 @@ module Mistnet.Hdb.Dialect
 
     -- * Output
   , programOutput
+  , conditionErrors
+  , distinctConditionErrors
   ) where
 
 import Control.Monad (forM, guard, void)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
 import Data.Aeson (Value (Null), object, (.=))
+import Data.Char (isDigit)
 import Data.Either (fromRight, lefts)
+import Data.List (nubBy)
 import Data.Maybe (listToMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -126,6 +130,47 @@ programOutput :: Client -> IO Text
 programOutput client = do
   output <- outputSoFar client
   pure (T.concat [outputLineText line | line <- output, isProgramOutput line])
+
+-- | Each error of a breakpoint condition so far, oldest first, without
+-- deduplication. At each failed hit, hdb sends an @output@ event that starts
+-- with @Evaluation of conditional breakpoint expression failed with @, zero
+-- or more lines of the same message, and @Ignoring...\n@.
+conditionErrors :: Client -> IO [Text]
+conditionErrors client = parseConditionErrors <$> hdbMessages client
+
+parseConditionErrors :: [Text] -> [Text]
+parseConditionErrors [] = []
+parseConditionErrors (line : rest)
+  | Just first <- T.stripPrefix prefix line =
+      let (more, after) = span isContinuation rest
+          message = T.stripEnd (T.concat (first : more))
+       in [message | not (T.null message)] ++ parseConditionErrors (dropIgnoring after)
+  | otherwise = parseConditionErrors rest
+  where
+    prefix = "Evaluation of conditional breakpoint expression failed with "
+    ignoring = "Ignoring...\n"
+    isContinuation next =
+      next /= ignoring
+        && not (prefix `T.isPrefixOf` next)
+        && not ("Evaluation returned:" `T.isPrefixOf` next)
+        && not ("Aborted debugger thread:" `T.isPrefixOf` next)
+    dropIgnoring (next : more) | next == ignoring = more
+    dropIgnoring more = more
+
+-- | Keep the first occurrence of each distinct condition error. When a
+-- condition throws an exception, GHC names @interactive:Ghci1@,
+-- @interactive:Ghci2@, and so on in the backtrace at each hit; treat those
+-- module numbers as one message.
+distinctConditionErrors :: [Text] -> [Text]
+distinctConditionErrors = nubBy (\a b -> conditionKey a == conditionKey b)
+  where
+    conditionKey text = case T.breakOn marker text of
+      (before, rest)
+        | T.null rest -> before
+        | otherwise ->
+            let afterMarker = T.drop (T.length marker) rest
+             in before <> marker <> conditionKey (T.dropWhile isDigit afterMarker)
+    marker = "interactive:Ghci"
 
 -- | hdb's own messages so far, oldest first, without the long list of GHC
 -- flags that hdb prints first.
