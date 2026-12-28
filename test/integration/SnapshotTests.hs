@@ -125,18 +125,20 @@ snapshotTests =
         assertBool (T.unpack text) ("is an interactive-debugger skolem" `T.isInfixOf` text)
         assertBool (T.unpack text) $
           "\nNote: GHC does not know a type that an expression needs." `T.isInfixOf` text
-    , testCase "a very long value is cut after 2,000 characters" $ do
+    , testCase "a very long value is cut after 2,000 characters, and the hint continues where the cut ended" $ do
         root <- makeAbsolute ("test/integration/programs" </> "counter")
-        let req =
+        let expr = "unlines (map show [1000 .. 1999 :: Int])"
+            nextPart = "take 500 (drop 2000 (show (" <> expr <> ")))"
+            req =
               (defaultRequest root "app/Main.hs")
                 { requestBreakpoints = [breakpointAt "app/Main.hs" 17]
-                , requestExpressions = ["replicate 3000 'a'"]
+                , requestExpressions = [expr, nextPart]
                 }
         text <- renderSnapshot <$> runSnapshot (defaultSnapshot req)
         assertBool (T.unpack text) $
-          "(cut: 2,000 of 3,002 characters. Ask for a part, for example take 500 (drop 2000 (EXPR)).)"
+          "1332\\n1\n      (cut: 2,000 of 6,002 characters. Ask for a part, for example take 500 (drop 2000 (show (EXPR))).)"
             `T.isInfixOf` text
-        assertBool ("expected cut output, got length " ++ show (T.length text)) (T.length text < 2700)
+        assertBool (T.unpack text) ("= \"333\\\\n1334" `T.isInfixOf` text)
     , golden "thunk-throws" "thunk" $ \r ->
         r {requestBreakpoints = [breakpointAt "app/Main.hs" 7], requestExpressions = ["x", "1 + 1"]}
     , golden "crash-uncaught-stop" "crash" $ \r ->

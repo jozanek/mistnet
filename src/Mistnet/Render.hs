@@ -243,6 +243,8 @@ valueText (expression, evaluation) =
     couldNotEvaluate problem = expression <> ": mistnet could not evaluate it: " <> problem
 
 -- | Cut a long value so that one value does not hide the rest of the stop.
+-- hdb prints a 'String' and a 'Text' with 'show', so the cut counts quotes
+-- and escapes. With 'show' in the hint, 'drop' counts the same text.
 cutValue :: Text -> Text
 cutValue value
   | total <= maxValueChars = value
@@ -254,7 +256,7 @@ cutValue value
         <> thousands total
         <> " characters. Ask for a part, for example take 500 (drop "
         <> tshow maxValueChars
-        <> " (EXPR)).)"
+        <> " (show (EXPR))).)"
   where
     maxValueChars = 2000
     total = T.length value

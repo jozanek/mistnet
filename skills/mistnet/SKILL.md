@@ -43,7 +43,8 @@ Run it in the project folder, the folder with the `.cabal` file:
   ends the debug session. Then evaluate a smaller part of the value.
 - A value with a constructor shows only its outer constructor: `Just 2`
   shows as `Just`. To see the whole value, evaluate `show EXPR`, for
-  example `--eval "show total"`. The type needs a `Show` instance.
+  example `--eval "show total"`. The type needs a `Show` instance. mistnet
+  cuts a value after 2,000 characters, and shows how to ask for a part.
 - An expression fails with `Cannot resolve unknown runtime type` when it needs
   an unknown type variable. A type variable stays unknown when the program has
   not evaluated the value yet. It also stays unknown when the value does not

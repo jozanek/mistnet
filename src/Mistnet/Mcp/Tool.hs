@@ -131,6 +131,7 @@ sessionEvaluateDescription =
     , "hdb ends the debug session. Then start a new session, and evaluate a smaller part of the value."
     , "A value with a constructor shows only its outer constructor: to see the whole value,"
     , "ask for show EXPR, for example \"show total\"."
+    , "mistnet cuts a value after 2,000 characters, and shows how to ask for a part."
     ]
 
 sessionBreakpointsDescription :: String
@@ -187,6 +188,7 @@ snapshotDescription =
     , "A value with a constructor shows only its outer constructor: Just 2 shows as Just."
     , "To see the whole value, ask for show EXPR, for example \"show total\"."
     , "The type needs a Show instance."
+    , "mistnet cuts a value after 2,000 characters, and shows how to ask for a part."
     , "An expression fails with \"Cannot resolve unknown runtime type\" when it needs an unknown type variable."
     , "A type variable stays unknown when the program has not evaluated the value yet."
     , "It also stays unknown when the value does not show its type."
