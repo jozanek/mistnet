@@ -273,13 +273,15 @@ and give the same error messages. A breakpoint is text in both:
 - **Program output.** Output events with the category `stdout` or
   `stderr` are program output. Other output events are hdb's messages.
   mistnet shows them when the project does not load, without hdb's long
-  list of GHC flags. When a breakpoint condition fails, hdb sends an
-  `output` event that starts with
-  `Evaluation of conditional breakpoint expression failed with `, any
-  continuation lines, and `Ignoring...`. mistnet shows each distinct
-  condition error once in the next answer (at a stop, at the end of the
-  program, or after a stop timeout). When hdb ends the debug session before
-  the program ends, mistnet shows only the last message of hdb.
+  list of GHC flags. When a breakpoint condition fails, hdb sends one
+  `output` event without a category for each line: the first starts with
+  `Evaluation of conditional breakpoint expression failed with `, then any
+  continuation lines, and `Ignoring...` at the end. mistnet reads only
+  complete errors (with `Ignoring...`), and prints at most 5 distinct
+  errors once in the next answer (at a stop, at the end of the program, or
+  after a stop timeout), with a count for any more. When hdb ends the debug
+  session before the program ends, mistnet shows only the last message of
+  hdb.
 - **A failed cabal load.** When cabal cannot load the project, hdb sends
   no output events. It answers the `launch` request with an error. The
   message is the text of a `CradleError` record of hie-bios. mistnet shows

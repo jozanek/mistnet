@@ -39,9 +39,9 @@ import Control.Monad (forM, guard, void)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
 import Data.Aeson (Value (Null), object, (.=))
 import Data.Char (isDigit)
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Either (fromRight, lefts)
-import Data.List (nubBy)
-import Data.Maybe (listToMaybe, maybeToList)
+import Data.Maybe (isNothing, listToMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTime)
@@ -131,45 +131,46 @@ programOutput client = do
   output <- outputSoFar client
   pure (T.concat [outputLineText line | line <- output, isProgramOutput line])
 
--- | Each error of a breakpoint condition so far, oldest first, without
--- deduplication. At each failed hit, hdb sends an @output@ event that starts
--- with @Evaluation of conditional breakpoint expression failed with @, zero
--- or more lines of the same message, and @Ignoring...\n@.
+-- | Each complete error of a breakpoint condition so far, oldest first,
+-- without deduplication. At each failed hit, hdb sends one @output@ event
+-- without a category for each line: the first starts with
+-- @Evaluation of conditional breakpoint expression failed with @, then any
+-- continuation lines, and @Ignoring...\n@ at the end. Other messages of hdb
+-- have the category @console@ and can come between the lines of an error,
+-- so read only lines without a category. Leave out an error that has no
+-- @Ignoring...\n@ yet, so a half-received error at a stop timeout waits for
+-- its remaining lines.
 conditionErrors :: Client -> IO [Text]
-conditionErrors client = parseConditionErrors <$> hdbMessages client
+conditionErrors client = do
+  output <- outputSoFar client
+  pure (parseConditionErrors [outputLineText line | line <- output, isNothing (outputLineCategory line)])
 
 parseConditionErrors :: [Text] -> [Text]
 parseConditionErrors [] = []
 parseConditionErrors (line : rest)
   | Just first <- T.stripPrefix prefix line =
-      let (more, after) = span isContinuation rest
-          message = T.stripEnd (T.concat (first : more))
-       in [message | not (T.null message)] ++ parseConditionErrors (dropIgnoring after)
+      case span isContinuation rest of
+        (more, next : after)
+          | next == ignoring ->
+              let message = T.stripEnd (T.concat (first : more))
+               in [message | not (T.null message)] ++ parseConditionErrors after
+        (_, after) -> parseConditionErrors after
   | otherwise = parseConditionErrors rest
   where
     prefix = "Evaluation of conditional breakpoint expression failed with "
     ignoring = "Ignoring...\n"
-    isContinuation next =
-      next /= ignoring
-        && not (prefix `T.isPrefixOf` next)
-        && not ("Evaluation returned:" `T.isPrefixOf` next)
-        && not ("Aborted debugger thread:" `T.isPrefixOf` next)
-    dropIgnoring (next : more) | next == ignoring = more
-    dropIgnoring more = more
+    isContinuation next = next /= ignoring && not (prefix `T.isPrefixOf` next)
 
 -- | Keep the first occurrence of each distinct condition error. When a
 -- condition throws an exception, GHC names @interactive:Ghci1@,
 -- @interactive:Ghci2@, and so on in the backtrace at each hit; treat those
 -- module numbers as one message.
 distinctConditionErrors :: [Text] -> [Text]
-distinctConditionErrors = nubBy (\a b -> conditionKey a == conditionKey b)
+distinctConditionErrors = nubOrdOn conditionKey
   where
-    conditionKey text = case T.breakOn marker text of
-      (before, rest)
-        | T.null rest -> before
-        | otherwise ->
-            let afterMarker = T.drop (T.length marker) rest
-             in before <> marker <> conditionKey (T.dropWhile isDigit afterMarker)
+    conditionKey text = case T.splitOn marker text of
+      [] -> []
+      first : rest -> first : map (T.dropWhile isDigit) rest
     marker = "interactive:Ghci"
 
 -- | hdb's own messages so far, oldest first, without the long list of GHC

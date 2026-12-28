@@ -49,6 +49,8 @@ data Action
     Refuse Text
   | -- | An event with this name and body.
     Emit Text Value
+  | -- | Run an action before the next step, for example waiting on an 'MVar'.
+    Pause (IO ())
   | -- | Close the connection. The peer does nothing more.
     Hangup
 
@@ -165,6 +167,7 @@ perform ref conn number command (action : rest) = case action of
   Emit name eventBody ->
     send (\n -> object ["seq" .= n, "type" .= ("event" :: Text), "event" .= name, "body" .= eventBody])
       >> perform ref conn number command rest
+  Pause wait -> wait >> perform ref conn number command rest
   Hangup -> pure False
   where
     response success extra n =

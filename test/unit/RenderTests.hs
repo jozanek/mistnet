@@ -115,6 +115,13 @@ renderTests =
         session (EndedOnRequest ["Variable not in scope: nope"] "")
           @?= "Breakpoint condition errors:\n  Variable not in scope: nope\n\n\
               \End: mistnet ended the session. The program did not finish.\n"
+        let errors n = ["err " <> T.pack (show i) | i <- [1 .. n :: Int]]
+        session (EndedOnRequest (errors 5) "")
+          @?= "Breakpoint condition errors:\n  err 1\n  err 2\n  err 3\n  err 4\n  err 5\n\n\
+              \End: mistnet ended the session. The program did not finish.\n"
+        session (EndedOnRequest (errors 17) "")
+          @?= "Breakpoint condition errors:\n  err 1\n  err 2\n  err 3\n  err 4\n  err 5\n  (and 12 more)\n\n\
+              \End: mistnet ended the session. The program did not finish.\n"
         session (StartFailed (ExitFailed "hdb: permission denied"))
           @?= "End: mistnet failed: the session failed before its first stop: hdb: permission denied\n\
               \The session is over.\n"

@@ -46,11 +46,18 @@ breakpointSection [] = []
 breakpointSection statuses = "Breakpoints:" : map breakpointStatusLine statuses ++ [""]
 
 -- | Errors from evaluating breakpoint conditions. Without errors, there is
--- no section.
+-- no section. Show at most 5 distinct errors: an exception that names a
+-- value gives a new text at each hit, which can flood a reply in a loop.
 conditionErrorSection :: [Text] -> [Text]
 conditionErrorSection [] = []
 conditionErrorSection errors =
-  "Breakpoint condition errors:" : concatMap (indentBlock "  " . textLines) errors ++ [""]
+  "Breakpoint condition errors:"
+    : concatMap (indentBlock "  " . textLines) shown
+    ++ ["  (and " <> tshow (length rest) <> " more)" | not (null rest)]
+    ++ [""]
+  where
+    (shown, rest) = splitAt maxConditionErrors errors
+    maxConditionErrors = 5
 
 -- | The program output of a snapshot, or of the start of a session. The
 -- 'Bool' says that the session failed before its first stop: in most cases

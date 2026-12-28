@@ -100,7 +100,7 @@ sessionStartDescription =
     , "mistnet evaluates the expressions at each stop. session_breakpoints can replace them."
     , "Then use session_step, session_evaluate, session_breakpoints and session_end."
     , "\n\nTo find the right condition for a breakpoint: start without a condition,"
-    , "look at the values with session_evaluate, replace the breakpoint with one that has the condition"
+    , "look at the values and test the condition with session_evaluate, replace the breakpoint with one that has the condition"
     , "(session_breakpoints), and continue with session_step."
     , "\n\nThere is one session at a time: a new session_start ends the open session."
     , "A session ends after 10 minutes without a call, and when the program or hdb ends it."

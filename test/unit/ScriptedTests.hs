@@ -18,6 +18,7 @@ module ScriptedTests
   , int
   ) where
 
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (finally)
 import Data.Aeson (FromJSON, Key, Value (..), object, toJSON, withObject, (.:), (.=))
 import Data.Aeson.Types (parseMaybe)
@@ -507,13 +508,7 @@ scriptedTests =
             peerReport peer >>= (@?= [])
     , testCase "a snapshot shows each distinct error of a breakpoint condition once" $
         withProject $ \root -> do
-          let conditionFailed lines' =
-                [ Emit "output" (object ["output" .= String ("Evaluation of conditional breakpoint expression failed with " <> first)])
-                | first : _ <- [lines']
-                ]
-                  ++ [Emit "output" (object ["output" .= String line]) | line <- drop 1 lines']
-                  ++ [Emit "output" (object ["output" .= String "Ignoring...\n"])]
-              scopeErr = ["<interactive>:1:1: error: Variable not in scope: nope\n"]
+          let scopeErr = ["<interactive>:1:1: error: Variable not in scope: nope\n"]
               typeErr =
                 [ "<interactive>:1:12: error: [GHC-83865]\n"
                 , "    * Expected: Bool\n"
@@ -551,20 +546,34 @@ scriptedTests =
                 \      error, called at <interactive>:1:2 in interactive:Ghci4\n\n\
                 \Program output:\n  done\n\n\
                 \End: the program finished.\n"
+    , testCase "a console message between lines of a condition error does not cut the error" $
+        withProject $ \root -> do
+          let typeErr =
+                [ "<interactive>:1:12: error: [GHC-83865]\n"
+                , "    * Expected: Bool\n"
+                , "        Actual: Int\n"
+                ]
+              events =
+                take 1 (conditionFailed typeErr)
+                  ++ [output "console" "Evaluation returned: ()\n"]
+                  ++ drop 1 (conditionFailed typeErr)
+                  ++ programReturns
+              spec = (inMain 5) {breakpointCondition = Just "doubled && True"}
+              script = startUp [on "setBreakpoints" [breakpointReply True]] events ++ [disconnected]
+          scripted <- runScripted root (\r -> r {requestBreakpoints = [spec]}) 1 script
+          scriptedReport scripted @?= []
+          resultConditionErrors (scriptedResult scripted)
+            @?= ["<interactive>:1:12: error: [GHC-83865]\n    * Expected: Bool\n        Actual: Int"]
     , testCase "a session shows new condition errors at a stop, after a timeout, and at the end" $
         withProject $ \root -> do
-          let condLine msg =
-                [ Emit "output" (object ["output" .= String ("Evaluation of conditional breakpoint expression failed with " <> msg <> "\n")])
-                , Emit "output" (object ["output" .= String "Ignoring...\n"])
-                ]
-              script =
-                startUp [on "setBreakpoints" [breakpointReply True]] (condLine "nope" ++ [stopped])
+          let script =
+                startUp [on "setBreakpoints" [breakpointReply True]] (conditionFailed ["nope\n"] ++ [stopped])
                   ++ stopSteps root
                   ++ [ on
                          "next"
                          ( Respond Null
-                             : condLine "\"expression resultType is != Bool\""
-                             ++ condLine "\"expression resultType is != Bool\""
+                             : conditionFailed ["\"expression resultType is != Bool\"\n"]
+                             ++ conditionFailed ["\"expression resultType is != Bool\"\n"]
                          )
                      ]
           withPeer script $ \peer -> do
@@ -597,19 +606,53 @@ scriptedTests =
               ended <- call "session_end" []
               ended @?= "End: mistnet ended the session. The program did not finish.\n"
             peerReport peer >>= (@?= [])
+    , testCase "a half-received condition error at a timeout waits for the rest and shows in full later" $
+        withProject $ \root -> do
+          release <- newEmptyMVar
+          let typeErr =
+                [ "<interactive>:1:12: error: [GHC-83865]\n"
+                , "    * Expected: Bool\n"
+                , "        Actual: Int\n"
+                ]
+              events =
+                take 1 (conditionFailed typeErr)
+                  ++ [Pause (takeMVar release)]
+                  ++ drop 1 (conditionFailed typeErr)
+                  ++ programReturns
+              script = startUp [on "setBreakpoints" [breakpointReply True]] events ++ [disconnected]
+          withPeer script $ \peer -> do
+            sessions <- newSessionsWith (peerConnector peer) 600
+            flip finally (closeSessions sessions) $ do
+              started <-
+                startSession
+                  sessions
+                  (scriptedRequest root)
+                    { requestBreakpoints = [(inMain 5) {breakpointCondition = Just "doubled && True"}]
+                    , requestStopTimeout = 1
+                    }
+              started
+                @?= Reply
+                  root
+                  ( Started
+                      [BreakpointStatus ((inMain 5) {breakpointCondition = Just "doubled && True"}) (Verified (Just 5))]
+                      (OutcomeRunning 1)
+                      []
+                      ""
+                  )
+              putMVar release ()
+              moved <- stepSession sessions ResumeContinue
+              moved
+                @?= Reply
+                  root
+                  ( Moved
+                      (OutcomeEnd EndFinished)
+                      ["<interactive>:1:12: error: [GHC-83865]\n    * Expected: Bool\n        Actual: Int"]
+                      ""
+                  )
+            peerReport peer >>= (@?= [])
     , testCase "a session shows condition errors when a step runs to the end of the program" $
         withProject $ \root -> do
-          let failed =
-                [ Emit
-                    "output"
-                    ( object
-                        [ "output"
-                            .= String
-                              "Evaluation of conditional breakpoint expression failed with <interactive>:1:1: error: Variable not in scope: nope\n"
-                        ]
-                    )
-                , Emit "output" (object ["output" .= String "Ignoring...\n"])
-                ]
+          let failed = conditionFailed ["<interactive>:1:1: error: Variable not in scope: nope\n"]
               script =
                 atFirstStop root
                   ++ [ on "setBreakpoints" [breakpointReply True]
@@ -635,6 +678,17 @@ scriptedTests =
                     \The session is over.\n"
             peerReport peer >>= (@?= [])
     ]
+
+-- | The @output@ events that hdb sends when a breakpoint condition fails: one
+-- event without a category for each line, and @Ignoring...\n@ at the end.
+conditionFailed :: [Text] -> [Action]
+conditionFailed [] = []
+conditionFailed (first : rest) =
+  outputLine ("Evaluation of conditional breakpoint expression failed with " <> first)
+    : map outputLine rest
+    ++ [outputLine "Ignoring...\n"]
+  where
+    outputLine line = Emit "output" (object ["output" .= String line])
 
 -- | A way in which hdb goes away while mistnet waits for a reply.
 data Gone = Gone
