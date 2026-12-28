@@ -3,10 +3,11 @@
 ## Unreleased
 
 - The README, the skill file, and the `snapshot` and `session_evaluate`
-  descriptions now warn about wrong types for lazy values. In a function with
-  a type variable, GHC can give a lazy value a wrong type (GHC issue #28198).
-  Compare the type in `Locals` with the source, and give the source type with
-  `Unsafe.Coerce.unsafeCoerce` when they differ.
+  descriptions now warn that `Locals` can show a wrong type for a type
+  variable or a `newtype`, and `show` then gives a wrong value with no
+  error. They tell the reader to check `Locals` against the signature, or
+  against the call when the signature has a type variable. One cause is a
+  GHC bug (GHC issue #28198).
 - mistnet now adds a note after an expression error with `Cannot resolve
   unknown runtime type` or `is an interactive-debugger skolem`. The note says
   to break in a caller, or to give the source type (not from `Locals`) with

@@ -49,17 +49,14 @@ Run it in the project folder, the folder with the `.cabal` file:
   not evaluated the value yet. It also stays unknown when the value does not
   show its type. Examples are an empty list, and `ids :: t Id` with
   `newtype Id`. Expressions that do not need the type variable still work, for
-  example `length xs` for `xs :: [a]`. Break in a caller where the type is
-  known, or give the type:
-  `show (Unsafe.Coerce.unsafeCoerce ids :: Set.Set Id)`. Take the type from
-  the source: `Locals` can show a wrong type. A wrong type with `unsafeCoerce`
-  can crash the program.
-- In a function with a type variable, GHC can give a lazy value a wrong type.
-  Then `Locals` shows that wrong type, and `show EXPR` prints a wrong value
-  with no error. Compare the type in `Locals` with the source before you
-  trust the value. When they differ, break in a caller, or give the source
-  type: `show (Unsafe.Coerce.unsafeCoerce value :: Maybe String)`. A wrong
-  type with `unsafeCoerce` can crash the program.
+  example `length xs` for `xs :: [a]`. Break at the call where the type is
+  known, and evaluate the argument there. Or give the type:
+  `show (Unsafe.Coerce.unsafeCoerce ids :: Set.Set Id)`.
+- `Locals` can show a wrong type for a type variable or a `newtype`. Then
+  `show EXPR` gives a wrong value with no error. Compare `Locals` with the
+  signature, or with the call when the signature has a type variable. When
+  they differ, break at the call, or use `unsafeCoerce` with that type. A
+  wrong type with `unsafeCoerce` can crash the program.
 - The result also shows the program output so far, and how the session ended,
   for example with a compile error, or with no stop within the timeout.
 
