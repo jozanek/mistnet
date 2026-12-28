@@ -131,6 +131,12 @@ sessionEvaluateDescription =
     , "hdb ends the debug session. Then start a new session, and evaluate a smaller part of the value."
     , "A value with a constructor shows only its outer constructor: to see the whole value,"
     , "ask for show EXPR, for example \"show total\"."
+    , "In a function with a type variable, GHC can give a lazy value a wrong type."
+    , "Then Locals shows that wrong type, and show EXPR prints a wrong value with no error."
+    , "Compare the type in Locals with the source before you trust the value."
+    , "When they differ, break in a caller,"
+    , "or give the source type: show (Unsafe.Coerce.unsafeCoerce value :: Maybe String)."
+    , "A wrong type with unsafeCoerce can crash the program."
     ]
 
 sessionBreakpointsDescription :: String
@@ -195,6 +201,11 @@ snapshotDescription =
     , "Break in a caller where the type is known,"
     , "or give the type: show (Unsafe.Coerce.unsafeCoerce ids :: Set.Set Id)."
     , "Take the type from the source: Locals can show a wrong type."
+    , "In a function with a type variable, GHC can give a lazy value a wrong type."
+    , "Then Locals shows that wrong type, and show EXPR prints a wrong value with no error."
+    , "Compare the type in Locals with the source before you trust the value."
+    , "When they differ, break in a caller,"
+    , "or give the source type: show (Unsafe.Coerce.unsafeCoerce value :: Maybe String)."
     , "A wrong type with unsafeCoerce can crash the program."
     , "\n\nstops: between two stops, the program continues."
     , "The result also shows the program output so far, and how the session ended,"

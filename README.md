@@ -204,6 +204,13 @@ tab of this repository. Do not open a public issue for it.
 - The program cannot read stdin.
 - macOS and Linux only. mistnet uses the `unix` package to stop hdb, and the
   `ps` command if hdb ignores SIGTERM.
+- In a function with a type variable, GHC can give a lazy value a wrong type
+  ([GHC issue #28198](https://gitlab.haskell.org/ghc/ghc/-/issues/28198)).
+  Then `Locals` shows that wrong type, and `show EXPR` prints a wrong value
+  with no error. Compare the type in `Locals` with the source before you
+  trust the value. When they differ, break in a caller, or give the source
+  type: `show (Unsafe.Coerce.unsafeCoerce value :: Maybe String)`. A wrong
+  type with `unsafeCoerce` can crash the program.
 - mistnet does not show the exit code of the program, because hdb 0.15.0.0
   does not send it. A program that calls `exitWith` ends with "the program
   ended with an uncaught exception", also with `ExitSuccess`: `exitWith`
