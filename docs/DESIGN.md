@@ -13,12 +13,12 @@ text output is in `Mistnet.Render`.
 | `Mistnet.Dap.Message` | The DAP messages that mistnet uses. Only the fields that it reads. |
 | `Mistnet.Dap.Client` | The TCP connection, a reader thread, requests, events, output and the trace file. Its errors are values: `ClientError` and `ConnectError`. |
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
-| `Mistnet.Hdb.Dialect` | How hdb talks: the requests of a run, their order and arguments, and what hdb's answers mean (steps 4, 5, 7 and 8 below). `setUp` loads the project, sets the breakpoints with `Mistnet.Breakpoints`, and starts the program. `waitForStop` and `goOn` give a `Wait`: a stop with its `StopPoint`, no stop within the time, or the `Failure` that ends the wait. `lookAt` and `evaluateAt` take the `StopPoint`. `endDebugSession` sends `disconnect` when a run is over, and decides how it ended. `programOutput` gives the output of the program, and `conditionErrors` reads hdb's messages about failed breakpoint conditions. The library does not export this module: only `Mistnet.Run` uses it. |
+| `Mistnet.Hdb.Dialect` | How hdb talks: the requests of a run, their order and arguments, and what hdb's answers mean (steps 4, 5, 7 and 8 below). `setUp` loads the project and sets the breakpoints with `Mistnet.Breakpoints`. `startProgram` starts the program (`configurationDone`). `waitForStop` and `goOn` give a `Wait`: a stop with its `StopPoint`, no stop within the time, or the `Failure` that ends the wait. `lookAt` and `evaluateAt` take the `StopPoint`. `endBeforeStart` decides how a run ended when it failed after the load and before `startProgram`. `endDebugSession` sends `disconnect` when a run that started is over, and decides how it ended. `programOutput` gives the output of the program, and `conditionErrors` reads hdb's messages about failed breakpoint conditions. The library does not export this module: only `Mistnet.Run` uses it. |
 | `Mistnet.Signals` | Stop hdb when SIGTERM or SIGINT stops mistnet. |
 | `Mistnet.Breakpoints` | The breakpoints of a run. Its interface has two jobs: the syntax `FILE:LINE [skip N] [if CONDITION]` (`parseBreakpointSpec`, `renderBreakpointSpec`), and the setting (`newBreakpoints`, `replaceBreakpoints`). A `Breakpoints` value belongs to one connection: it holds the client, and it keeps the files where hdb has breakpoints. The rest is implementation: the paths of a file, the grouping of the breakpoints by real path, the `setBreakpoints` requests, and the rules for the replies. When hdb verifies no breakpoint of a file outside the project folder, its breakpoints get a `PathHint`, and `Mistnet.Render` writes its sentence. When hdb compares real paths (hdb pull request #424), the extra requests can go from this module alone, with the tests in `ScriptedTests` that expect a second path. The hint can go too, but its type is in `Mistnet.Run.Types` and its sentence is in `Mistnet.Render`. |
-| `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` connects to the DAP server of a `Connector`, loads the project and waits for the first stop. It has only the rules of a run: `Mistnet.Hdb.Dialect` and `Mistnet.Breakpoints` send the requests. Only the `disconnect` of a run that is still at a stop comes from here (`finishRun`). `hdbConnector` is the real connector (steps 1, 2 and 10 below). After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the stop count, and the output that it gave so far. It also keeps the expressions for each stop. At a stop, and while the program runs, the state also holds the client and its `Breakpoints` in one value, because they begin and end together. |
+| `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` connects to the DAP server of a `Connector`, loads the project and sets the breakpoints. When the request has breakpoints, hdb verifies none of them, and no stop at exceptions is set, the run waits before `startProgram` (`OutcomeNotStarted`). Otherwise it starts the program and waits for the first stop. It has only the rules of a run: `Mistnet.Hdb.Dialect` and `Mistnet.Breakpoints` send the requests. Only the `disconnect` of a run that is still at a stop comes from here (`finishRun`). `hdbConnector` is the real connector (steps 1, 2 and 10 below). After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the stop count, and the output that it gave so far. It also keeps the expressions for each stop. Before the start, at a stop, and while the program runs, the state also holds the client and its `Breakpoints` in one value, because they begin and end together. |
 | `Mistnet.Run.Types` | The types of a run: what it takes (`RunRequest`), what it gives, and how it fails (`Failure`). |
-| `Mistnet.Snapshot` | One snapshot: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. A `SnapshotRequest` is a `RunRequest` and the stop limit. `runSnapshot` calls `stepRun` until the stop limit. A `SnapshotEnd` is the end of the run, the stop limit, or a stop timeout. A run gives an `End` only when the program ended or the run failed. |
+| `Mistnet.Snapshot` | One snapshot: `runSnapshot :: SnapshotRequest -> IO SnapshotResult`. A `SnapshotRequest` is a `RunRequest` and the stop limit. `runSnapshot` calls `stepRun` until the stop limit. When `withRun` gives `OutcomeNotStarted`, `runSnapshot` still starts the program with `stepRun`, because a snapshot has no later call to change the breakpoints. A `SnapshotEnd` is the end of the run, the stop limit, or a stop timeout. A run gives an `End` only when the program ended or the run failed. |
 | `Mistnet.Session` | The debug session with state: one thread per session, its mailbox, and the idle time. Its start takes a `RunRequest`: a session has no stop limit. |
 | `Mistnet.Render` | The text for both interfaces: `renderSnapshot :: SnapshotResult -> Text`, and `renderSessionReply` for the answers of a session. It writes the text of every failure. It imports no `Mistnet.Dap` module, but it sees the client's errors through `Mistnet.Run.Types`, so a new client error also needs a change here. |
 | `Mistnet.Options` | Check the input of both interfaces, and build the request: `buildRunRequest` for a session start, `buildSnapshotRequest` for a snapshot. It reads the breakpoints with `parseBreakpointSpec`. |
@@ -94,7 +94,9 @@ once, except the wait for the reply to `disconnect`.
 ## A session with state
 
 A session uses the same run as a snapshot (`Mistnet.Run`, steps 1 to 8),
-and then it waits for calls. Each session runs in a thread of its own
+and then it waits for calls. When the request has breakpoints, hdb
+verifies none of them, and `exceptions` is `none`, it waits after step 6
+before `configurationDone`. Each session runs in a thread of its own
 (`Mistnet.Session`). That thread holds hdb, and its cleanup code stops hdb
 (step 10). The calls reach it through a mailbox, one at a time. There is
 one session at a time: a new start ends the open session first. To end a
@@ -103,19 +105,22 @@ works in every state of the thread, also while hdb loads the project or
 the program runs.
 
 - **Step:** `continue`, `next` or `stepIn` with the thread of the last
-  `stopped` event, then a wait as in step 8. After a stop timeout the
-  program still runs, and hdb does nothing on `pause`. Then a step sends no
-  request: it only waits again.
+  `stopped` event, then a wait as in step 8. Before the program starts, any
+  step sends `configurationDone` and waits for the first stop. After a stop
+  timeout the program still runs, and hdb does nothing on `pause`. Then a
+  step sends no request: it only waits again.
 - **Evaluate:** `stackTrace`, then `evaluate` in the top frame. hdb gives
   the frames new IDs at each stop, also at each `stackTrace` request. An
   old ID gives no error, only "not in scope". So the session asks for the
-  stack at each call, and the agent never sees a frame ID. When hdb goes
+  stack at each call, and the agent never sees a frame ID. Before the
+  program starts, there is no stop, and the answer says so. When hdb goes
   away during the call, the answer has the values that mistnet got, and the
   session ends.
 - **Breakpoints:** `setBreakpoints` with no breakpoints for each file that
   had breakpoints, then the new ones (as in step 6). When the call also
-  gives `expressions`, they replace the expressions for later stops. Only
-  at a stop: while the program runs, hdb does not answer `setBreakpoints`.
+  gives `expressions`, they replace the expressions for later stops. Works
+  at a stop and before the program starts: while the program runs, hdb does
+  not answer `setBreakpoints`.
 - **End:** on a call, after the idle time, when the run ends or the
   session fails, at the end of stdin (`runMcpServer` ends the open
   session before it returns), and on SIGTERM or SIGINT (the session thread
@@ -176,11 +181,13 @@ and give the same error messages. A breakpoint is text in both:
 - **Own DAP types.** mistnet does not depend on the `dap` package. It
   decodes only the messages and the fields that it uses.
 - **One run for the snapshot and the session.** The rules of a run are in
-  `Mistnet.Run` only: go on, evaluate and change the breakpoints only at a
-  stop, and send no `disconnect` while the program runs or when it did not
-  start. So the snapshot and the session follow the same rules.
-- **A stop needs hdb.** `Mistnet.Run` has one rule for a run at a stop: when
-  the connection closed, or hdb ended the debug session, the run is over.
+  `Mistnet.Run` only: change the breakpoints before the start and at a stop,
+  evaluate only at a stop, and send no `disconnect` while the program runs
+  or when it did not start. So the snapshot and the session follow the same
+  rules.
+- **A stop needs hdb.** `Mistnet.Run` has one rule before the start and at
+  a stop: when the connection closed, or hdb ended the debug session, the
+  run is over.
   The run asks the client (`sessionOver`) each time it reads its phase
   (`phaseOf`). It does not search the failures of the requests. When hdb
   ends the debug session, it sends `terminated` and then an error reply to
@@ -215,7 +222,9 @@ and give the same error messages. A breakpoint is text in both:
   hdb writes the cause there before it sends `terminated`. The error reply
   has the same text, but after a step no request waits for it.
   The set-up has its own rule: there, `terminated` means that the project
-  did not load, and hdb may not answer `disconnect`.
+  did not load, and hdb may not answer `disconnect`. A failure after the
+  load and before `startProgram` ends in `failBeforeStart` and
+  `endBeforeStart`, without `disconnect`.
 - **A run takes its DAP server as a parameter.** `withRun`,
   `runSnapshotWith` and `newSessionsWith` take a `Connector`: it gives
   the port of a DAP server, and cleans up after the run. The run itself
@@ -253,8 +262,9 @@ and give the same error messages. A breakpoint is text in both:
   the breakpoints, and turns each `Failure` of the set-up into an `End`.
   After the start, `endDebugSession` does this for the `Failure` that ends
   the run (see "One place decides how a run ended").
-- **Only the run keeps its end.** `setUp` and `endDebugSession` say with an
-  `End` how the run ended. `Mistnet.Run` alone changes the state of the run.
+- **Only the run keeps its end.** `setUp`, `endBeforeStart` and
+  `endDebugSession` say with an `End` how the run ended. `Mistnet.Run`
+  alone changes the state of the run.
 - **Failures are values.** The core gives each failure as a value, not as
   a sentence: `Failure` in `Mistnet.Run.Types` (for example no hdb, a
   load timeout, or a reply that mistnet cannot read), and `ClientError`

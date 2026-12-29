@@ -73,6 +73,8 @@ runSnapshotWith connector req = withRun connector (snapshotRunRequest req) $ \ru
         | n >= snapshotStopLimit req -> pure (reverse (stop : stops), StopLimit)
         | otherwise -> stepRun run ResumeContinue >>= collect run (stop : stops)
       OutcomeLastStop _ stop end -> pure (reverse (stop : stops), RunEnded end)
+      -- A snapshot has no later call to change the breakpoints, so start the program.
+      OutcomeNotStarted -> stepRun run ResumeContinue >>= collect run stops
       -- The program still runs.
       OutcomeRunning seconds -> pure (reverse stops, StopTimeout seconds)
       OutcomeEnd end -> pure (reverse stops, RunEnded end)

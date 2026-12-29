@@ -19,6 +19,7 @@ module Mistnet.Run.Types
   , PathHint (..)
   , statusVerified
   , Outcome (..)
+  , EvaluateOutcome (..)
   , Stop (..)
   , End (..)
   , runFailed
@@ -102,10 +103,27 @@ data Outcome
   | -- | The program stopped, and then the run ended while mistnet looked at
     -- the stop. The run is over. The stop has the data that mistnet got.
     OutcomeLastStop Int Stop End
+  | -- | The request has breakpoints, hdb verified none of them, and no stop
+    -- at exceptions is set. mistnet did not start the program:
+    -- 'setRunBreakpoints' can change the breakpoints, and 'stepRun' starts
+    -- the program.
+    OutcomeNotStarted
   | -- | No stop and no end within the stop timeout. The program still runs.
     OutcomeRunning Seconds
   | -- | The program ended, or the run failed. The run is over.
     OutcomeEnd End
+  deriving (Eq, Show)
+
+-- | What 'evaluateInRun' found.
+data EvaluateOutcome
+  = -- | mistnet evaluated the expressions at the stop. With an 'End', the
+    -- run ended before or during the evaluation, and the values are what
+    -- mistnet got.
+    EvaluatedAtStop [(Text, Evaluation)] (Maybe End)
+  | -- | The program has not started yet, so there is no stop.
+    EvaluateNotStarted
+  | -- | The program runs, so there is no stop.
+    EvaluateRunning
   deriving (Eq, Show)
 
 -- | A breakpoint, and hdb's answer for it.

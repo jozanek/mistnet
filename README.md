@@ -127,14 +127,17 @@ between the calls of the agent.
 
 - `session_start`: load the project, set the breakpoints, and run the
   program to its first stop. It has the fields of `snapshot`, without
-  `stops`.
+  `stops`. If you give breakpoints, hdb verifies none of them, and
+  `exceptions` is `none`, mistnet does not start the program. The session
+  stays open for `session_breakpoints` and `session_step`.
 - `session_step`: go on from the stop with `continue`, `next` (the next
   line of the same function) or `step_in` (the next place where hdb can
   stop, also inside a called function). It returns the next stop or the
-  end of the program.
+  end of the program. Before the program starts, any action starts it and
+  runs it to the first breakpoint or to the end.
 - `session_evaluate`: evaluate expressions at the stop.
-- `session_breakpoints`: replace all breakpoints, at a stop. It can also
-  replace the expressions for later stops.
+- `session_breakpoints`: replace all breakpoints, at a stop or before the
+  program starts. It can also replace the expressions for later stops.
 - `session_end`: end the session, and stop the program and hdb.
 
 There is one session at a time. A session ends after 10 minutes without a

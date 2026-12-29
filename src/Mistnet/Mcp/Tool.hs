@@ -96,6 +96,9 @@ sessionStartDescription =
     , "so each later call takes less than a second, not a new load of the project."
     , "This call loads the project, sets the breakpoints, runs the program to its first stop,"
     , "and returns the stop as the snapshot tool does."
+    , "If you give breakpoints, hdb verifies none of them, and exceptions is none, mistnet does not start the program."
+    , "The session stays open."
+    , "Change the breakpoints with session_breakpoints, and start the program with session_step."
     , "The fields mean the same as in the snapshot tool."
     , "mistnet evaluates the expressions at each stop. session_breakpoints can replace them."
     , "Then use session_step, session_evaluate, session_breakpoints and session_end."
@@ -117,7 +120,9 @@ sessionStepDescription =
     , "\"step_in\" goes to the next place where hdb can stop,"
     , "also inside an expression or inside a function that the line calls."
     , "To get out of a function, set a breakpoint in its caller with session_breakpoints, and continue."
-    , "\n\nIf the program does not stop or finish within the timeout of the session, it still runs."
+    , "\n\nIf mistnet has not started the program yet, session_step starts it, with any action."
+    , "It runs the program to the first breakpoint or to the end."
+    , "If the program does not stop or finish within the timeout of the session, it still runs."
     , "Then session_step waits again, with any action."
     ]
 
@@ -143,7 +148,7 @@ sessionEvaluateDescription =
 sessionBreakpointsDescription :: String
 sessionBreakpointsDescription =
   unwords
-    [ "Replace all breakpoints of the session at the current stop,"
+    [ "Replace all breakpoints of the session,"
     , "and return the state of each new breakpoint."
     , "Each breakpoint has the form FILE:LINE [skip N] [if CONDITION], as in the snapshot tool."
     , "Leave out breakpoints to remove all of them."
@@ -152,7 +157,7 @@ sessionBreakpointsDescription =
     , "Without expressions, the current expressions stay."
     , "To change only the expressions, send the current breakpoints again:"
     , "a call without breakpoints removes all of them."
-    , "This works only at a stop: hdb cannot change breakpoints while the program runs."
+    , "This works at a stop and before the program starts: hdb cannot change breakpoints while the program runs."
     ]
 
 sessionEndDescription :: String

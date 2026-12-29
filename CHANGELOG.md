@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- When `session_start` has breakpoints, hdb verifies none of them, and
+  `exceptions` is `none`, mistnet no longer starts the program. The session
+  stays open with the loaded project. Use `session_breakpoints` to change
+  the breakpoints, and `session_step` to start the program. Before, mistnet
+  ran the program to the end and closed the session. `snapshot` still runs
+  the program.
 - When a breakpoint condition fails, mistnet now prints up to 5 distinct
   errors once under `Breakpoint condition errors:`, with a count for any
   more. The error comes in the next answer: at a stop, at the end of the
@@ -82,6 +88,11 @@
   the stop limit: the field `optionsStops` is now `snapshotStops`.
   `buildSnapshotRequest` and `SnapshotCommand` take a `SnapshotOptions`, and
   `buildRunRequest` takes a `RunOptions`.
+- For code that imports the library: `Outcome` has the new constructor
+  `OutcomeNotStarted`, and `Answer` in `Mistnet.Session` has
+  `BreakpointsSetBeforeStart` and `ProgramNotStarted`. `evaluateInRun` in
+  `Mistnet.Run` now gives an `EvaluateOutcome` (`EvaluatedAtStop`,
+  `EvaluateNotStarted` or `EvaluateRunning`).
 - For code that imports the library: `SnapshotResult` now has the field
   `resultConditionErrors :: [Text]`. In `Mistnet.Session`, `Started`,
   `Moved` and `EndedOnRequest` now carry `[Text]` for the condition errors
