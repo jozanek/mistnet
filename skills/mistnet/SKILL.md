@@ -57,7 +57,9 @@ Run it in the project folder, the folder with the `.cabal` file:
   `show EXPR` gives a wrong value with no error. Compare `Locals` with the
   signature, or with the call when the signature has a type variable. When
   they differ, break at the call, or use `unsafeCoerce` with that type. A
-  wrong type with `unsafeCoerce` can crash the program.
+  wrong type with `unsafeCoerce` can crash the program. When a `newtype`
+  parameter shows its inner type, you can also add `{-# NOINLINE f #-}` to
+  the function. Then run again.
 - The result also shows the program output so far, and how the session ended,
   for example with a compile error, or with no stop within the timeout.
 

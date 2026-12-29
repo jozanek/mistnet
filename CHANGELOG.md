@@ -22,8 +22,11 @@
   descriptions now warn that `Locals` can show a wrong type for a type
   variable or a `newtype`, and `show` then gives a wrong value with no
   error. They tell the reader to check `Locals` against the signature, or
-  against the call when the signature has a type variable. One cause is a
-  GHC bug (GHC issue #28198).
+  against the call when the signature has a type variable. For a `newtype`
+  parameter, they also mention `{-# NOINLINE f #-}` on the function. One
+  cause is a GHC bug (GHC issue #28198). Also, GHC 9.14.1 can inline a
+  function in bytecode. In that copy, a `newtype` parameter has its inner
+  type.
 - mistnet now adds a note after an expression error with `Cannot resolve
   unknown runtime type` or `is an interactive-debugger skolem`. The note says
   to break in a caller, or to give the source type (not from `Locals`) with

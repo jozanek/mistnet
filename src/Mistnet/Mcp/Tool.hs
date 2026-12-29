@@ -143,6 +143,8 @@ sessionEvaluateDescription =
     , "When they differ, break at the call where the type is known, and evaluate the argument there."
     , "Or give that type, for example show (Unsafe.Coerce.unsafeCoerce x :: Maybe String)."
     , "A wrong type with unsafeCoerce can crash the program."
+    , "When a newtype parameter shows its inner type, you can also add {-# NOINLINE f #-} to the function."
+    , "Then start a new session."
     ]
 
 sessionBreakpointsDescription :: String
@@ -212,6 +214,8 @@ snapshotDescription =
     , "Compare Locals with the signature, or with the call when the signature has a type variable."
     , "When they differ, break at the call, or use unsafeCoerce with that type."
     , "A wrong type with unsafeCoerce can crash the program."
+    , "When a newtype parameter shows its inner type, you can also add {-# NOINLINE f #-} to the function."
+    , "Then run again."
     , "\n\nstops: between two stops, the program continues."
     , "The result also shows the program output so far, and how the session ended,"
     , "for example with a compile error, or with no stop within the timeout."
