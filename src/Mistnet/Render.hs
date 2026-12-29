@@ -23,11 +23,14 @@ import System.FilePath (addTrailingPathSeparator)
 
 renderSnapshot :: SnapshotResult -> Text
 renderSnapshot result =
-  relative (resultProjectRoot result) (T.unlines (breakpointLines ++ stopLines ++ outputLines ++ endLines ++ noteLines))
+  relative
+    (resultProjectRoot result)
+    (T.unlines (breakpointLines ++ stopLines ++ conditionErrorLines ++ outputLines ++ endLines ++ noteLines))
   where
     stops = resultStops result
     breakpointLines = breakpointSection (resultBreakpoints result)
     stopLines = concat (zipWith renderStop [1 :: Int ..] stops)
+    conditionErrorLines = conditionErrorSection (resultConditionErrors result)
     outputLines =
       programOutputSection (null stops && snapshotFailed (resultEnd result)) (resultOutput result)
     endLines = snapshotEndLines (length stops) (resultEnd result)
@@ -41,6 +44,20 @@ relative root = T.replace (T.pack (addTrailingPathSeparator root)) ""
 breakpointSection :: [BreakpointStatus] -> [Text]
 breakpointSection [] = []
 breakpointSection statuses = "Breakpoints:" : map breakpointStatusLine statuses ++ [""]
+
+-- | Errors from evaluating breakpoint conditions. Without errors, there is
+-- no section. Show at most 5 distinct errors: an exception that names a
+-- value gives a new text at each hit, which can flood a reply in a loop.
+conditionErrorSection :: [Text] -> [Text]
+conditionErrorSection [] = []
+conditionErrorSection errors =
+  "Breakpoint condition errors:"
+    : concatMap (indentBlock "  " . textLines) shown
+    ++ ["  (and " <> tshow (length rest) <> " more)" | not (null rest)]
+    ++ [""]
+  where
+    (shown, rest) = splitAt maxConditionErrors errors
+    maxConditionErrors = 5
 
 -- | The program output of a snapshot, or of the start of a session. The
 -- 'Bool' says that the session failed before its first stop: in most cases
@@ -89,11 +106,13 @@ renderSessionReply (NoSession exit) =
 renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines answer))
   where
     -- The note about _ comes only at the first stop, not after each stop.
-    answerLines (Started statuses outcome output) =
-      breakpointSection statuses ++ outcomeLines outcome (startOutput outcome output) ++ stopNotes outcome
+    answerLines (Started statuses outcome errors output) =
+      breakpointSection statuses
+        ++ outcomeLines outcome (conditionErrorSection errors ++ startOutput outcome output)
+        ++ stopNotes outcome
     answerLines (StartFailed exit) = [failedLine (startFailure exit), "The session is over."]
-    answerLines (Moved outcome output) =
-      outcomeLines outcome (newOutputSection output) ++ stopNotes outcome
+    answerLines (Moved outcome errors output) =
+      outcomeLines outcome (conditionErrorSection errors ++ newOutputSection output) ++ stopNotes outcome
     answerLines (Evaluated values) = valueLines values ++ unknownTypeNote values
     answerLines (EvaluatedLast values end output) =
       -- Without values, hdb was gone before the evaluation.
@@ -113,8 +132,10 @@ renderSessionReply (Reply root answer) = relative root (T.unlines (answerLines a
       ]
     answerLines ProgramRuns =
       ["The program runs, so there is no stop. Step to wait for a stop, or end the session."]
-    answerLines (EndedOnRequest output) =
-      newOutputSection output ++ ["End: mistnet ended the session. The program did not finish."]
+    answerLines (EndedOnRequest errors output) =
+      conditionErrorSection errors
+        ++ newOutputSection output
+        ++ ["End: mistnet ended the session. The program did not finish."]
 
     breakpointReplyLines [] = ["Breakpoints: none"]
     breakpointReplyLines statuses = "Breakpoints:" : map breakpointStatusLine statuses

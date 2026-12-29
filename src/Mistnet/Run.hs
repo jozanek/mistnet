@@ -30,6 +30,7 @@ module Mistnet.Run
   , stepRun
   , evaluateInRun
   , setRunBreakpoints
+  , newConditionErrors
   , newOutput
   , finishRun
   ) where
@@ -64,6 +65,9 @@ data RunState = RunState
   -- ^ The expressions to evaluate at each stop.
   , stateStops :: Int
   -- ^ The number of stops so far.
+  , stateConditionErrors :: Int
+  -- ^ The number of condition error occurrences that 'newConditionErrors'
+  -- read so far.
   , stateShown :: Int
   -- ^ The length of the program output that 'newOutput' gave so far.
   }
@@ -170,7 +174,7 @@ beginRun run live =
     client = liveClient live
 
 newRun :: RunRequest -> Phase -> IO Run
-newRun req phase = Run req <$> newIORef (RunState phase (requestExpressions req) 0 0)
+newRun req phase = Run req <$> newIORef (RunState phase (requestExpressions req) 0 0 0)
 
 -- | Start the program (before the first start) or let it go on from the stop,
 -- and wait for the next stop or the end. While the program runs (after a
@@ -217,6 +221,18 @@ setRunBreakpoints run specs expressions =
           traverse_ (setExpressions run) expressions
           pure (Just (Right statuses))
         Left failure -> Just . Left <$> onFailure (liveClient live) failure
+
+-- | Each distinct error from a breakpoint condition since the last call.
+newConditionErrors :: Run -> IO [Text]
+newConditionErrors run = do
+  phase <- statePhase <$> readIORef (runState run)
+  case clientOf phase of
+    Nothing -> pure []
+    Just client -> do
+      allErrors <- conditionErrors client
+      seen <- stateConditionErrors <$> readIORef (runState run)
+      modifyIORef' (runState run) (\s -> s {stateConditionErrors = length allErrors})
+      pure (distinctConditionErrors (drop seen allErrors))
 
 -- | What the program wrote to stdout and stderr since the last call.
 newOutput :: Run -> IO Text

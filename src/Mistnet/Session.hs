@@ -78,14 +78,15 @@ data Reply
     NoSession Exit
   deriving (Eq, Show)
 
--- | The program output in an answer is the output since the last answer.
+-- | The condition errors and the program output in an answer are those since
+-- the last answer.
 data Answer
-  = Started [BreakpointStatus] Outcome Text
+  = Started [BreakpointStatus] Outcome [Text] Text
   | -- | The session thread ended before its first answer. The exit says
     -- why. It is never 'ExitIdle': the idle time starts after the first
     -- answer.
     StartFailed Exit
-  | Moved Outcome Text
+  | Moved Outcome [Text] Text
   | Evaluated [(Text, Evaluation)]
   | -- | The run ended during an evaluation, and the session is over. The
     -- values are what mistnet got.
@@ -97,7 +98,7 @@ data Answer
     ProgramNotStarted
   | -- | The call needs a stop, but the program runs.
     ProgramRuns
-  | EndedOnRequest Text
+  | EndedOnRequest [Text] Text
   deriving (Eq, Show)
 
 newSessions :: Seconds -> IO Sessions
@@ -209,15 +210,17 @@ runSession connector idle req mailbox first = do
       where
         end = endWith run replyVar (toAnswer outcome)
         goOn started = do
+          errors <- newConditionErrors run
           output <- newOutput run
-          send run replyVar (toAnswer outcome output)
+          send run replyVar (toAnswer outcome errors output)
           loop run started
 
-    -- End the session. Its last answer has the output since the last
-    -- answer.
+    -- End the session. Its last answer has the condition errors and the
+    -- output since the last answer.
     endWith run replyVar toAnswer = do
       output <- finishRun run
-      pure (ExitEnded, Just (replyVar, Reply (runRoot run) (toAnswer output)))
+      errors <- newConditionErrors run
+      pure (ExitEnded, Just (replyVar, Reply (runRoot run) (toAnswer errors output)))
 
     send run replyVar = atomically . putTMVar replyVar . Reply (runRoot run)
 
@@ -232,7 +235,7 @@ runSession connector idle req mailbox first = do
           Evaluate expressions ->
             evaluateInRun run expressions >>= \case
               EvaluatedAtStop values Nothing -> send run replyVar (Evaluated values) >> loop run started
-              EvaluatedAtStop values (Just end) -> endWith run replyVar (EvaluatedLast values end)
+              EvaluatedAtStop values (Just end) -> endWith run replyVar (const (EvaluatedLast values end))
               EvaluateNotStarted -> send run replyVar ProgramNotStarted >> loop run started
               EvaluateRunning -> send run replyVar ProgramRuns >> loop run started
           Breakpoints specs expressions ->

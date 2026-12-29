@@ -13,7 +13,7 @@ text output is in `Mistnet.Render`.
 | `Mistnet.Dap.Message` | The DAP messages that mistnet uses. Only the fields that it reads. |
 | `Mistnet.Dap.Client` | The TCP connection, a reader thread, requests, events, output and the trace file. Its errors are values: `ClientError` and `ConnectError`. |
 | `Mistnet.Hdb` | Find, start and stop `hdb server`. |
-| `Mistnet.Hdb.Dialect` | How hdb talks: the requests of a run, their order and arguments, and what hdb's answers mean (steps 4, 5, 7 and 8 below). `setUp` loads the project and sets the breakpoints with `Mistnet.Breakpoints`. `startProgram` starts the program (`configurationDone`). `waitForStop` and `goOn` give a `Wait`: a stop with its `StopPoint`, no stop within the time, or the `Failure` that ends the wait. `lookAt` and `evaluateAt` take the `StopPoint`. `endBeforeStart` decides how a run ended when it failed after the load and before `startProgram`. `endDebugSession` sends `disconnect` when a run that started is over, and decides how it ended. `programOutput` gives the output of the program. The library does not export this module: only `Mistnet.Run` uses it. |
+| `Mistnet.Hdb.Dialect` | How hdb talks: the requests of a run, their order and arguments, and what hdb's answers mean (steps 4, 5, 7 and 8 below). `setUp` loads the project and sets the breakpoints with `Mistnet.Breakpoints`. `startProgram` starts the program (`configurationDone`). `waitForStop` and `goOn` give a `Wait`: a stop with its `StopPoint`, no stop within the time, or the `Failure` that ends the wait. `lookAt` and `evaluateAt` take the `StopPoint`. `endBeforeStart` decides how a run ended when it failed after the load and before `startProgram`. `endDebugSession` sends `disconnect` when a run that started is over, and decides how it ended. `programOutput` gives the output of the program, and `conditionErrors` reads hdb's messages about failed breakpoint conditions. The library does not export this module: only `Mistnet.Run` uses it. |
 | `Mistnet.Signals` | Stop hdb when SIGTERM or SIGINT stops mistnet. |
 | `Mistnet.Breakpoints` | The breakpoints of a run. Its interface has two jobs: the syntax `FILE:LINE [skip N] [if CONDITION]` (`parseBreakpointSpec`, `renderBreakpointSpec`), and the setting (`newBreakpoints`, `replaceBreakpoints`). A `Breakpoints` value belongs to one connection: it holds the client, and it keeps the files where hdb has breakpoints. The rest is implementation: the paths of a file, the grouping of the breakpoints by real path, the `setBreakpoints` requests, and the rules for the replies. When hdb verifies no breakpoint of a file outside the project folder, its breakpoints get a `PathHint`, and `Mistnet.Render` writes its sentence. When hdb compares real paths (hdb pull request #424), the extra requests can go from this module alone, with the tests in `ScriptedTests` that expect a second path. The hint can go too, but its type is in `Mistnet.Run.Types` and its sentence is in `Mistnet.Render`. |
 | `Mistnet.Run` | A debug run, for the snapshot and the session. `withRun` connects to the DAP server of a `Connector`, loads the project and sets the breakpoints. When the request has breakpoints, hdb verifies none of them, and no stop at exceptions is set, the run waits before `startProgram` (`OutcomeNotStarted`). Otherwise it starts the program and waits for the first stop. It has only the rules of a run: `Mistnet.Hdb.Dialect` and `Mistnet.Breakpoints` send the requests. Only the `disconnect` of a run that is still at a stop comes from here (`finishRun`). `hdbConnector` is the real connector (steps 1, 2 and 10 below). After that, the caller uses `stepRun`, `evaluateInRun`, `setRunBreakpoints`, `newOutput` and `finishRun`. A run keeps its state: where the program is, the stop count, and the output that it gave so far. It also keeps the expressions for each stop. Before the start, at a stop, and while the program runs, the state also holds the client and its `Breakpoints` in one value, because they begin and end together. |
@@ -283,8 +283,15 @@ and give the same error messages. A breakpoint is text in both:
 - **Program output.** Output events with the category `stdout` or
   `stderr` are program output. Other output events are hdb's messages.
   mistnet shows them when the project does not load, without hdb's long
-  list of GHC flags. When hdb ends the debug session before the program
-  ends, mistnet shows only the last one.
+  list of GHC flags. When a breakpoint condition fails, hdb sends one
+  `output` event without a category for each line: the first starts with
+  `Evaluation of conditional breakpoint expression failed with `, then any
+  continuation lines, and `Ignoring...` at the end. mistnet reads only
+  complete errors (with `Ignoring...`), and prints at most 5 distinct
+  errors once in the next answer (at a stop, at the end of the program, or
+  after a stop timeout), with a count for any more. When hdb ends the debug
+  session before the program ends, mistnet shows only the last message of
+  hdb.
 - **A failed cabal load.** When cabal cannot load the project, hdb sends
   no output events. It answers the `launch` request with an error. The
   message is the text of a `CradleError` record of hie-bios. mistnet shows
