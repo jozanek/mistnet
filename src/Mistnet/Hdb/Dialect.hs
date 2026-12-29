@@ -44,6 +44,7 @@ import Data.Aeson (Value (Null), object, (.=))
 import Data.Char (isDigit)
 import Data.Containers.ListUtils (nubOrdOn)
 import Data.Either (fromRight, lefts)
+import Data.List (isInfixOf)
 import Data.Maybe (isNothing, listToMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -103,13 +104,40 @@ startProgram client =
 
 -- | How a failure during the set-up ends the run. If the session ended, hdb
 -- could not load the project, and its output says why. A cabal error comes
--- as a failed reply, with its own text.
+-- as a failed reply, with its own text. When hdb wrote messages before it
+-- refused a request, hdb could not load the project either. Keep those
+-- messages, and add the error text if hdb has not printed it yet.
 setUpEnd :: Client -> Failure -> IO End
 setUpEnd client = \case
   ClientFailure Ended -> EndLoadFailed . T.concat <$> hdbMessages client
   ClientFailure (Failed _ (Just message))
     | Just output <- cradleErrorOutput message -> pure (EndLoadFailed output)
+  failure@(ClientFailure (Failed _ maybeMessage)) -> do
+    messages <- hdbMessages client
+    let collected = T.concat messages
+    pure $
+      if T.null collected
+        then EndFailed failure
+        else EndLoadFailed (addReplyMessage messages collected maybeMessage)
   failure -> pure (EndFailed failure)
+
+-- | Add the error text of a failed set-up reply to hdb's output, when hdb
+-- has not printed that text yet.
+addReplyMessage :: [Text] -> Text -> Maybe Text -> Text
+addReplyMessage messages collected = \case
+  Just message
+    | not (T.null (T.strip message))
+    , let trimmed = T.dropWhile (== '\n') (T.stripEnd message)
+    , not (alreadyInMessages trimmed) ->
+        joinLines collected message
+  _ -> collected
+  where
+    alreadyInMessages trimmed =
+      any ((== trimmed) . T.dropWhile (== '\n') . T.stripEnd) messages
+        || T.lines trimmed `isInfixOf` T.lines collected
+    joinLines before after
+      | "\n" `T.isSuffixOf` before || "\n" `T.isPrefixOf` after = before <> after
+      | otherwise = before <> "\n" <> after
 
 -- | hdb reports a failed load of the project (for example a @cabal@ error)
 -- as the text of a Haskell record of hie-bios:

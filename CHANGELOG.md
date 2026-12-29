@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- When hdb prints messages and refuses a set-up request (hdb pull request
+  #403), mistnet now reports a failed load. The answer shows hdb's output.
+  It adds the error of the reply when hdb has not printed that text yet.
+  This holds for `snapshot` and for a session. Before, mistnet printed only
+  the error of the request, and lost the compiler errors.
 - When `session_start` has breakpoints, hdb verifies none of them, and
   `exceptions` is `none`, mistnet no longer starts the program. The session
   stays open with the loaded project. Use `session_breakpoints` to change

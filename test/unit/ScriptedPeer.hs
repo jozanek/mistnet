@@ -47,6 +47,8 @@ data Action
     Respond Value
   | -- | A reply that says failure, with this message.
     Refuse Text
+  | -- | A reply that says failure, without a message.
+    RefuseWithoutMessage
   | -- | An event with this name and body.
     Emit Text Value
   | -- | Run an action before the next step, for example waiting on an 'MVar'.
@@ -164,12 +166,14 @@ perform _ _ _ _ [] = pure True
 perform ref conn number command (action : rest) = case action of
   Respond responseBody -> send (response True [("body", responseBody)]) >> perform ref conn number command rest
   Refuse message -> send (response False [("message", String message)]) >> perform ref conn number command rest
+  RefuseWithoutMessage -> send (response False []) >> perform ref conn number command rest
   Emit name eventBody ->
     send (\n -> object ["seq" .= n, "type" .= ("event" :: Text), "event" .= name, "body" .= eventBody])
       >> perform ref conn number command rest
   Pause wait -> wait >> perform ref conn number command rest
   Hangup -> pure False
   where
+    response :: Bool -> [(Key, Value)] -> Int -> Value
     response success extra n =
       object $
         ["seq" .= n, "type" .= ("response" :: Text), "request_seq" .= number, "command" .= command, "success" .= success]
