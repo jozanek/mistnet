@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Prepare for a later hdb that sends `terminated` and also refuses the
+  set-up request after a failed load (hdb pull request #403). mistnet
+  still reports a failed load with hdb's output, for `snapshot` and for a
+  session. It also keeps hdb's output if the connection closes right after
+  `terminated`.
 - When `session_start` has breakpoints, hdb verifies none of them, and
   `exceptions` is `none`, mistnet no longer starts the program. The session
   stays open with the loaded project. Use `session_breakpoints` to change

@@ -102,14 +102,18 @@ startProgram client =
   runExceptT (void (withExceptT ClientFailure (ExceptT (request client replyTimeout "configurationDone" Null))))
 
 -- | How a failure during the set-up ends the run. If the session ended, hdb
--- could not load the project, and its output says why. A cabal error comes
--- as a failed reply, with its own text.
+-- could not load the project, and its output says why. This also holds when
+-- hdb refuses the request or closes the connection after @terminated@. A
+-- cabal error comes as a failed reply, with its own text.
 setUpEnd :: Client -> Failure -> IO End
-setUpEnd client = \case
-  ClientFailure Ended -> EndLoadFailed . T.concat <$> hdbMessages client
-  ClientFailure (Failed _ (Just message))
-    | Just output <- cradleErrorOutput message -> pure (EndLoadFailed output)
-  failure -> pure (EndFailed failure)
+setUpEnd client failure = do
+  over <- sessionOver client
+  case failure of
+    ClientFailure (Failed _ (Just message))
+      | Just output <- cradleErrorOutput message -> pure (EndLoadFailed output)
+    _
+      | over == Just Ended -> EndLoadFailed . T.concat <$> hdbMessages client
+      | otherwise -> pure (EndFailed failure)
 
 -- | hdb reports a failed load of the project (for example a @cabal@ error)
 -- as the text of a Haskell record of hie-bios:

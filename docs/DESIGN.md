@@ -261,7 +261,9 @@ and give the same error messages. A breakpoint is text in both:
   also when it comes in the reply to `setBreakpoints`. So `setUp` also sets
   the breakpoints, and turns each `Failure` of the set-up into an `End`.
   After the start, `endDebugSession` does this for the `Failure` that ends
-  the run (see "One place decides how a run ended").
+  the run (see "One place decides how a run ended"). hdb can send
+  `terminated` and then refuse the request (hdb pull request #403). The
+  request can then fail with that refusal, so `setUp` asks `sessionOver`.
 - **Only the run keeps its end.** `setUp`, `endBeforeStart` and
   `endDebugSession` say with an `End` how the run ended. `Mistnet.Run`
   alone changes the state of the run.

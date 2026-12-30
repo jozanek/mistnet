@@ -36,7 +36,6 @@ hdbErrorTests =
     , testCase "a CradleError without output stays as it is" $
         staysAsItIs "CradleError {cradleErrorExitCode = ExitFailure 1}"
     , testCase "a load without an error message gives hdb's messages, without the GHC flags and the program output" $ do
-        let output fields text = Emit "output" (object (("output" .= String text) : fields))
         end <-
           endOfLaunch
             [ output [] "libdir: /ghc -O0 -fbyte-code\n"
@@ -46,8 +45,54 @@ hdbErrorTests =
             , Emit "terminated" Null
             ]
         end @?= EndLoadFailed "app/Main.hs:3:1: error\ncannot load\n"
+    , testCase "a refused set-up request after terminated still gives hdb's messages" $ do
+        let aborted = "Aborted debugger thread: Failed to compile and load user project."
+        end <-
+          endOfScript
+            id
+            [ on "initialize" [Respond (object [])]
+            , on "launch" [Respond Null, Emit "initialized" Null]
+            , on
+                "setExceptionBreakpoints"
+                [ output [] "app/Main.hs:4:18: error: [GHC-39999]\n"
+                , output ["category" .= String "console"] (aborted <> "\n")
+                , Emit "terminated" Null
+                , Refuse aborted
+                ]
+            ]
+        end @?= EndLoadFailed ("app/Main.hs:4:18: error: [GHC-39999]\n" <> aborted <> "\n")
+    , testCase "a closed connection after terminated during the load still gives hdb's messages" $ do
+        end <-
+          endOfScript
+            id
+            [ on "initialize" [Respond (object [])]
+            , on "launch" [Respond Null, Emit "initialized" Null]
+            , on
+                "setExceptionBreakpoints"
+                [ output [] "app/Main.hs:4:18: error: [GHC-39999]\n"
+                , Emit "terminated" Null
+                , Hangup
+                ]
+            ]
+        end @?= EndLoadFailed "app/Main.hs:4:18: error: [GHC-39999]\n"
+    , testCase "a refused setBreakpoints after a good load is not a failed load" $ do
+        end <-
+          endOfScript
+            (\r -> r {requestBreakpoints = [breakpointAt "app/Main.hs" 5]})
+            [ on "initialize" [Respond (object [])]
+            , on "launch" [Respond Null, Emit "initialized" Null]
+            , on
+                "setExceptionBreakpoints"
+                [ output [] "Session setup with hie-bios was successful.\n"
+                , output [] "[1 of 2] Compiling Main ( app/Main.hs, interpreted )\n"
+                , Respond (object [])
+                ]
+            , on "setBreakpoints" [Refuse "cannot set breakpoints"]
+            ]
+        end @?= EndFailed (ClientFailure (Failed "setBreakpoints" (Just "cannot set breakpoints")))
     ]
   where
+    output fields text = Emit "output" (object (("output" .= String text) : fields))
     staysAsItIs message = do
       end <- endOfLaunch [Refuse message]
       end @?= EndFailed (ClientFailure (Failed "launch" (Just message)))
@@ -55,9 +100,13 @@ hdbErrorTests =
 -- | The end of a run when hdb does these actions for the launch request.
 -- The program does not start, so mistnet sends no request after it.
 endOfLaunch :: [Action] -> IO End
-endOfLaunch actions =
+endOfLaunch actions = endOfScript id [on "initialize" [Respond (object [])], on "launch" actions]
+
+-- | The end of a run against a set-up script.
+endOfScript :: (RunRequest -> RunRequest) -> Script -> IO End
+endOfScript change script =
   withProject $ \root -> do
-    scripted <- runScripted root id 1 [on "initialize" [Respond (object [])], on "launch" actions]
+    scripted <- runScripted root change 1 script
     scriptedReport scripted @?= []
     case resultEnd (scriptedResult scripted) of
       RunEnded end -> pure end
