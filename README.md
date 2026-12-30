@@ -210,11 +210,15 @@ tab of this repository. Do not open a public issue for it.
 - `Locals` can show a wrong type for a type variable or a `newtype`. Then
   `show EXPR` gives a wrong value with no error. One cause is
   [GHC issue #28198](https://gitlab.haskell.org/ghc/ghc/-/issues/28198).
-  Compare `Locals` with the signature, or with the call when the signature
-  has a type variable. When they differ, break at the call where the type is
-  known, and evaluate the argument there. Or give that type, for example
+  GHC 9.14.1 can also inline a function in bytecode and give a `newtype`
+  parameter its inner type. Compare `Locals` with the signature, or with
+  the call when the signature has a type variable. When they differ, break
+  at the call where the type is known, and evaluate the argument there. Or
+  give that type, for example
   `show (Unsafe.Coerce.unsafeCoerce x :: Maybe String)`. A wrong type with
-  `unsafeCoerce` can crash the program.
+  `unsafeCoerce` can crash the program. For a `newtype` parameter, not a
+  type variable, you can also add `{-# NOINLINE f #-}` below the function.
+  Then run again, or start a new session. Remove the pragma afterwards.
 - mistnet does not show the exit code of the program, because hdb 0.15.0.0
   does not send it. A program that calls `exitWith` ends with "the program
   ended with an uncaught exception", also with `ExitSuccess`: `exitWith`
