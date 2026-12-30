@@ -6,7 +6,6 @@ module HdbErrorTests (hdbErrorTests) where
 import Data.Aeson (Value (Null, String), object, (.=))
 import Data.Text (Text)
 import Data.Text qualified as T
-import Mistnet.Render (renderSnapshot)
 import Mistnet.Run.Types
 import Mistnet.Snapshot
 import ScriptedPeer
@@ -36,9 +35,6 @@ hdbErrorTests =
         staysAsItIs (cradleError "[\"Failed command: cabal v2-repl\",\"Process Environment:\"]")
     , testCase "a CradleError without output stays as it is" $
         staysAsItIs "CradleError {cradleErrorExitCode = ExitFailure 1}"
-    , testCase "only GHC flags before a refused launch do not count as load output" $ do
-        end <- endOfLaunch [output [] "libdir: /ghc -O0 -fbyte-code\n", Refuse "the launch request has no entry file"]
-        end @?= EndFailed (ClientFailure (Failed "launch" (Just "the launch request has no entry file")))
     , testCase "a load without an error message gives hdb's messages, without the GHC flags and the program output" $ do
         end <-
           endOfLaunch
@@ -49,32 +45,37 @@ hdbErrorTests =
             , Emit "terminated" Null
             ]
         end @?= EndLoadFailed "app/Main.hs:3:1: error\ncannot load\n"
-    , testCase "a refused launch after compiler errors keeps both the errors and the new reply message" $ do
+    , testCase "a refused set-up request after terminated still gives hdb's messages" $ do
+        let aborted = "Aborted debugger thread: Failed to compile and load user project."
         end <-
-          endOfLaunch
-            [ output [] "libdir: /ghc -O0 -fbyte-code\n"
-            , output ["category" .= String "console"] "app/Main.hs:3:1: error: parse error\n"
-            , Refuse "cannot load project"
-            ]
-        end @?= EndLoadFailed "app/Main.hs:3:1: error: parse error\ncannot load project"
-    , testCase "a refused setExceptionBreakpoints after compiler errors adds a new line when needed" $ do
-        result <-
-          resultOfScript
+          endOfScript
             id
             [ on "initialize" [Respond (object [])]
             , on "launch" [Respond Null, Emit "initialized" Null]
             , on
                 "setExceptionBreakpoints"
-                [ output ["category" .= String "console"] "app/Main.hs:3:1: error: parse error"
-                , Refuse "cannot load project"
+                [ output [] "app/Main.hs:4:18: error: [GHC-39999]\n"
+                , output ["category" .= String "console"] (aborted <> "\n")
+                , Emit "terminated" Null
+                , Refuse aborted
                 ]
             ]
-        resultEnd result @?= RunEnded (EndLoadFailed "app/Main.hs:3:1: error: parse error\ncannot load project")
-        renderSnapshot result
-          @?= "End: hdb could not load the project. Its output:\n\
-              \  app/Main.hs:3:1: error: parse error\n\
-              \  cannot load project\n"
-    , testCase "a refused setBreakpoints after compiler errors keeps the errors and the reply message" $ do
+        end @?= EndLoadFailed ("app/Main.hs:4:18: error: [GHC-39999]\n" <> aborted <> "\n")
+    , testCase "a closed connection after terminated during the load still gives hdb's messages" $ do
+        end <-
+          endOfScript
+            id
+            [ on "initialize" [Respond (object [])]
+            , on "launch" [Respond Null, Emit "initialized" Null]
+            , on
+                "setExceptionBreakpoints"
+                [ output [] "app/Main.hs:4:18: error: [GHC-39999]\n"
+                , Emit "terminated" Null
+                , Hangup
+                ]
+            ]
+        end @?= EndLoadFailed "app/Main.hs:4:18: error: [GHC-39999]\n"
+    , testCase "a refused setBreakpoints after a good load is not a failed load" $ do
         end <-
           endOfScript
             (\r -> r {requestBreakpoints = [breakpointAt "app/Main.hs" 5]})
@@ -82,44 +83,13 @@ hdbErrorTests =
             , on "launch" [Respond Null, Emit "initialized" Null]
             , on
                 "setExceptionBreakpoints"
-                [ output ["category" .= String "console"] "app/Main.hs:3:1: error\n"
+                [ output [] "Session setup with hie-bios was successful.\n"
+                , output [] "[1 of 2] Compiling Main ( app/Main.hs, interpreted )\n"
                 , Respond (object [])
                 ]
             , on "setBreakpoints" [Refuse "cannot set breakpoints"]
             ]
-        end @?= EndLoadFailed "app/Main.hs:3:1: error\ncannot set breakpoints"
-    , testCase "an abort message in both an output event and the refused reply appears once" $ do
-        let aborted = "Aborted debugger thread: ExitFailure 1"
-        end <-
-          endOfExceptionBreakpoints
-            [ output ["category" .= String "console"] "app/Main.hs:3:1: error: [GHC-39999]\n"
-            , output [] (aborted <> "\n")
-            , Refuse aborted
-            , Emit "terminated" Null
-            ]
-        end @?= EndLoadFailed ("app/Main.hs:3:1: error: [GHC-39999]\n" <> aborted <> "\n")
-        -- Also when terminated comes before the refused reply, as in hdb pull request #403.
-        endAfterTerminated <-
-          endOfExceptionBreakpoints
-            [ output ["category" .= String "console"] "app/Main.hs:3:1: error: [GHC-39999]\n"
-            , output [] (aborted <> "\n")
-            , Emit "terminated" Null
-            , Refuse (aborted <> "\n")
-            ]
-        endAfterTerminated @?= EndLoadFailed ("app/Main.hs:3:1: error: [GHC-39999]\n" <> aborted <> "\n")
-    , testCase "a refused set-up request with an empty or missing message keeps the compiler errors" $ do
-        withEmpty <-
-          endOfExceptionBreakpoints
-            [ output ["category" .= String "console"] "app/Main.hs:3:1: error\n"
-            , Refuse ""
-            ]
-        withEmpty @?= EndLoadFailed "app/Main.hs:3:1: error\n"
-        withoutMessage <-
-          endOfExceptionBreakpoints
-            [ output ["category" .= String "console"] "app/Main.hs:3:1: error\n"
-            , RefuseWithoutMessage
-            ]
-        withoutMessage @?= EndLoadFailed "app/Main.hs:3:1: error\n"
+        end @?= EndFailed (ClientFailure (Failed "setBreakpoints" (Just "cannot set breakpoints")))
     ]
   where
     output fields text = Emit "output" (object (("output" .= String text) : fields))
@@ -132,30 +102,15 @@ hdbErrorTests =
 endOfLaunch :: [Action] -> IO End
 endOfLaunch actions = endOfScript id [on "initialize" [Respond (object [])], on "launch" actions]
 
--- | The end of a run when hdb does these actions for setExceptionBreakpoints.
-endOfExceptionBreakpoints :: [Action] -> IO End
-endOfExceptionBreakpoints actions =
-  endOfScript
-    id
-    [ on "initialize" [Respond (object [])]
-    , on "launch" [Respond Null, Emit "initialized" Null]
-    , on "setExceptionBreakpoints" actions
-    ]
-
 -- | The end of a run against a set-up script.
 endOfScript :: (RunRequest -> RunRequest) -> Script -> IO End
-endOfScript change script = do
-  result <- resultOfScript change script
-  case resultEnd result of
-    RunEnded end -> pure end
-    other -> assertFailure ("the run did not end by itself: " ++ show other)
-
-resultOfScript :: (RunRequest -> RunRequest) -> Script -> IO SnapshotResult
-resultOfScript change script =
+endOfScript change script =
   withProject $ \root -> do
     scripted <- runScripted root change 1 script
     scriptedReport scripted @?= []
-    pure (scriptedResult scripted)
+    case resultEnd (scriptedResult scripted) of
+      RunEnded end -> pure end
+      other -> assertFailure ("the run did not end by itself: " ++ show other)
 
 -- | The text of hdb's record, with the given list as @cradleErrorStderr@,
 -- and the line that hdb adds after the record.

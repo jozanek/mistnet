@@ -256,16 +256,14 @@ and give the same error messages. A breakpoint is text in both:
   rule of hdb, because the rule must hold before hdb starts: the path of the
   project folder is the real path (see "The real project folder").
   `Mistnet.Dap.Client` knows DAP, and no text of hdb.
-- **The set-up decides what a failed load is.** During the set-up, three
-  cases mean that hdb could not load the project. The session ended, hdb
-  returned a `CradleError`, or hdb wrote messages before it refused a
-  request. In the third case (hdb pull request #403), mistnet shows hdb's
-  messages. It adds the error text of the reply when hdb has not printed
-  that text yet. A failed load can also come in the reply to
-  `setBreakpoints`. So `setUp` also sets the breakpoints, and turns each
-  `Failure` of the set-up into an `End`. After the start, `endDebugSession`
-  does this for the `Failure` that ends the run (see "One place decides how
-  a run ended").
+- **The set-up decides what a failed load is.** During the set-up, an ended
+  session or a `CradleError` means that hdb could not load the project,
+  also when it comes in the reply to `setBreakpoints`. So `setUp` also sets
+  the breakpoints, and turns each `Failure` of the set-up into an `End`.
+  After the start, `endDebugSession` does this for the `Failure` that ends
+  the run (see "One place decides how a run ended"). hdb can send
+  `terminated` and then refuse the request (hdb pull request #403). The
+  request can then fail with that refusal, so `setUp` asks `sessionOver`.
 - **Only the run keeps its end.** `setUp`, `endBeforeStart` and
   `endDebugSession` say with an `End` how the run ended. `Mistnet.Run`
   alone changes the state of the run.
@@ -300,9 +298,8 @@ and give the same error messages. A breakpoint is text in both:
   no output events. It answers the `launch` request with an error. The
   message is the text of a `CradleError` record of hie-bios. mistnet shows
   the entries of its `cradleErrorStderr` list as lines, without the
-  entries that repeat the command and its environment. Without output
-  events from hdb, another error message stays as it is, after "mistnet
-  failed".
+  entries that repeat the command and its environment. If the message has
+  another form, mistnet shows it as it is, after "mistnet failed".
 - **Relative paths.** The text shows paths inside the project folder
   relative to it, everywhere, also in the program output.
 - **The real project folder.** hdb names each module by a path that starts
